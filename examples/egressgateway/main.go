@@ -6,7 +6,8 @@
 //
 // Run it with `go run .` inside examples/egressgateway and open
 // http://127.0.0.1:8080. With -docker it also starts an ordinary container
-// that has no way out but this gateway. See README.md.
+// that has no way out but this gateway, and with -docker -no-network it only
+// runs a container without any network. See README.md.
 package main
 
 import (
@@ -36,6 +37,7 @@ func realMain(args []string) int {
 	flags.StringVar(&cfg.Out, "out", "egressgateway-run", "directory for the workloads' files")
 	flags.StringVar(&cfg.Follow, "follow", "", "page URL of the gateway whose policies to serve")
 	flags.BoolVar(&cfg.Docker, "docker", false, "start an ordinary container behind the gateway, on the engine of DOCKER_HOST")
+	flags.BoolVar(&cfg.NoNetwork, "no-network", false, "with -docker: only run a container without any network, print its output and exit")
 	flags.StringVar(&cfg.DockerGateway, "docker-gateway", "", "IPv4 address of this machine that containers reach (default: found out from the engine)")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -66,6 +68,12 @@ func run(ctx context.Context, cfg Config) error {
 	}
 	if !cfg.Docker && cfg.DockerGateway != "" {
 		return fmt.Errorf("%w: -docker-gateway needs -docker", errConfig)
+	}
+	if cfg.NoNetwork {
+		if !cfg.Docker {
+			return fmt.Errorf("%w: -no-network needs -docker", errConfig)
+		}
+		return runOffline(ctx, cfg, os.Stdout)
 	}
 	n, err := Start(ctx, cfg)
 	if err != nil {

@@ -48,6 +48,11 @@ func checkGrant(s Spec, g Grant, now time.Time) (proxy *url.URL, port uint16, er
 	case g.Renew == nil && !g.Expires.IsZero() && !g.Expires.After(now):
 		return nil, 0, invalidGrant("the token has expired and cannot be renewed")
 	}
+	for _, want := range s.Gateway.Ports {
+		if !slices.Contains(g.Ports, want) {
+			return nil, 0, invalidGrant("it does not confirm the gateway port %d", want)
+		}
+	}
 	if s.Gateway.NoProxy || g.ProxyURL == "" {
 		if s.Gateway.NoTransparent {
 			return nil, 0, invalidGrant("no proxy URL, and the spec has no transparent access")
@@ -80,6 +85,16 @@ func checkGrant(s Spec, g Grant, now time.Time) (proxy *url.URL, port uint16, er
 	return proxy, uint16(number), nil
 }
 
+// isolatedLaunch is the Launch of a workload without a network: nothing of a
+// gateway goes into it, and no helper binary.
+func isolatedLaunch(s Spec, generation int64, profile isolation.Profile) isolation.Launch {
+	return isolation.Launch{
+		ID: s.ID, Generation: generation, Image: s.Image,
+		Command: slices.Clone(s.Command), Env: maps.Clone(s.Env), WorkDir: s.WorkDir, User: s.User,
+		ReadOnly: s.ReadOnly, Profile: profile,
+	}
+}
+
 // launch puts the isolation.Launch of a checked Spec and Grant together.
 func (r *Runner) launch(s Spec, generation int64, g Grant, profile isolation.Profile,
 	token func(context.Context) (string, time.Time, error),
@@ -88,7 +103,8 @@ func (r *Runner) launch(s Spec, generation int64, g Grant, profile isolation.Pro
 	if err != nil {
 		return isolation.Launch{}, err
 	}
-	// Never empty: a platform takes that for 80 and 443.
+	// Never empty, which a platform refuses: without transparent access there
+	// is a proxy.
 	var ports []uint16
 	if !s.Gateway.NoTransparent {
 		ports = []uint16{80, 443}
@@ -102,6 +118,11 @@ func (r *Runner) launch(s Spec, generation int64, g Grant, profile isolation.Pro
 		config.Env = map[string]string{
 			"HTTP_PROXY": value, "HTTPS_PROXY": value, "http_proxy": value, "https_proxy": value,
 			"NO_PROXY": noProxy, "no_proxy": noProxy,
+		}
+	}
+	for _, extra := range s.Gateway.Ports {
+		if !slices.Contains(ports, extra) {
+			ports = append(ports, extra)
 		}
 	}
 	document, err := config.Marshal()

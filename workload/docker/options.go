@@ -84,12 +84,23 @@ type Platform struct {
 	preflightTurn chan struct{} // one preflight at a time
 }
 
+// gatewayMode is how a workload that has a gateway reaches it.
+func (p *Platform) gatewayMode() netMode {
+	if p.socketRelay {
+		return viaSocket
+	}
+	return viaRelay
+}
+
 var (
 	_ isolation.NoNetworkPlatform = (*Platform)(nil)
 	_ isolation.LogFollower       = (*instance)(nil)
 )
 
 type config struct {
+	// socketRelay is set by [WithSocketRelay].
+	socketRelay bool
+
 	prefix    string
 	uplink    string
 	pool      netip.Prefix
@@ -129,14 +140,37 @@ func WithNamePrefix(prefix string) Option {
 	}
 }
 
-// WithUplinkNetwork names the network on which the relays reach the gateway.
-// It must be a bridge network. Default [DefaultUplinkNetwork].
+// WithUplinkNetwork names the network on which the relays, or with
+// [WithSocketRelay] the pipes, reach the gateway. It must be a bridge network. Default [DefaultUplinkNetwork].
 func WithUplinkNetwork(name string) Option {
 	return func(c *config) error {
 		if name == "" || name == "host" || name == "none" {
 			return fmt.Errorf("%w: uplink network %q", ErrInvalidOption, clean(name))
 		}
 		c.uplink = name
+		return nil
+	}
+}
+
+// WithSocketRelay gives every workload that has a gateway a network namespace
+// without any interface but the loopback. The relay listens there, on
+// 127.0.0.1, and reaches the gateway through a Unix socket in a volume; a
+// further container, the pipe, carries the bytes from that socket to the
+// gateway over the uplink network. It has no token and sees only the TLS
+// between the relay and the gateway. Default: an internal network per workload.
+//
+// With it no network and no subnet is made for a workload, Launch.Subnet is
+// refused with [ErrInvalidLaunch], and network.no_host is enforced without a
+// waiver. The relay's ports on 127.0.0.1 are taken for the workload: the
+// launch's ports and, with Launch.DNS, 53. The names that the gateway allows have to resolve to
+// 127.0.0.1, which is what a gateway that answers with the address a query
+// arrived at does.
+//
+// The binary provider has to give a helper binary of workload/bootstrap 0.4.0
+// or newer. [Platform.PrepareNoNetwork] is the same with and without it.
+func WithSocketRelay() Option {
+	return func(c *config) error {
+		c.socketRelay = true
 		return nil
 	}
 }

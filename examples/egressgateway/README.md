@@ -5,7 +5,8 @@ together from go-x modules: policies with revisions, approvals, credentials the
 workload never sees, an explicit proxy and transparent access, a certificate
 authority per tenant, workload identities, an audit log, and a second gateway
 that follows the first. With `-docker` it also runs an ordinary container that
-has no other way out (scene 9 below).
+has no other way out, and with `-docker -no-network` only one that has no
+network at all (scene 9 below).
 
 Everything runs on this machine (`-docker` pulls one image): the upstream services are fakes, the names are
 `*.example.com` and the API's secret is made up at every start.
@@ -239,6 +240,29 @@ removes what it made on the engine, the helper image included; the pulled image
 stays. What a killed program left is removed at the next start with the same
 `-out`.
 
+### Without any network
+
+```sh
+go run . -docker -no-network
+```
+
+This runs one ordinary container in the same image with
+`workloads.NoNetwork`, prints its output as it comes
+(`Workload.FollowLogs`), removes it and exits. No gateway, page, grant or token
+takes part, and no guarantee is waived. [offline.sh](offline.sh) shows that it
+has no IPv4 route and reaches neither an address nor a name. It can run while
+`go run . -docker` serves from the same `-out`.
+
+On Docker, "none" is a container in network mode `none`: it has the loopback
+interface and nothing else, so not even the gateway or the engine's host is
+there to reach. It has limits, described in
+[the guide of `workload/docker`](https://github.com/aurimasniekis/go-x/blob/main/workload/docker/docs/isolation.md):
+the engine does not prevent whoever can call its API from attaching a network
+later, which the platform detects and then stops the container, but until it
+has stopped it can use that network. The output, the exit code and timing still
+leave the container, and it shares the host's kernel. At most 64 KiB of output
+is followed, and what the engine has rotated away is lost.
+
 Limits:
 
 - **`network.no_host` is waived**, as Docker cannot show it. Check on the
@@ -258,12 +282,12 @@ Limits:
   processes either.
 - A program that reads only the image's CA file, and no variable, cannot
   connect.
-- The fake services are on a high port, so the example adds it to the ports the
-  relay accepts (`extraPort` in `container.go`). Services on 443 need none of
-  this.
+- The fake services are on a high port, so the container asks for it in
+  `Gateway.Ports`, and the `Access` confirms it in `Grant.Ports` (`access.go`).
+  Services on 443 need none of this.
 - Identities are in memory, so a killed program's grants end with it. With a
   database, revoke them before `Sweep`, as the guide of `workload/core` shows.
-- Tried with a rootless Engine 29.7.2 on Linux, amd64. macOS has not run.
+- The integration tests run both commands on a Linux engine. macOS has not run.
 
 ## What to copy
 
@@ -273,6 +297,7 @@ Limits:
 | `container.go` | the relay side of the gateway, the runner, the one waiver, sweep and shutdown |
 | `node.go` | the wiring and its order, each document as a `revisions.Live` with the gateway as its target, shutdown with `auditbuffer.Flush`, the gateway's network policy |
 | `rules.go` | compiling the documents, the first revisions, publishing, explaining a decision or a lookup |
+| `offline.go` | a container without any network, its output followed, without gateway or grant |
 | `endpoints.go` | a service endpoint for a client that takes a base URL |
 | `identities.go` | identity from a lease as an `identity.Name`, for the proxy and for transparent connections, and cutting what is open on revocation |
 | `networks.go` | transparent listeners, the DNS server and the inspection settings the tunnel exceptions come from |
@@ -369,6 +394,10 @@ differently:
 | A container gets a lease bound to tenant, ID and generation; revoking it, by grant or by workload, cuts its open streams; unknown policies are refused | `TestAccess`, `TestRevokeThenDisconnect` |
 | The relay listener takes only the tokens of containers' leases, and names are answered for the token that asks | `TestForeignLeaseAtTheRelay`, `TestDNSOfTheRelays` |
 | A refused platform or a missing engine starts nothing | `TestRefusedContainerIsNotStarted`, `TestNoUsableEngine` |
+| A container without a network is asked for without ports, DNS, token or waiver, its output is there while it runs, and it is removed after an exit, a failure or an interrupt | `TestOfflineContainer`, `TestOfflineContainerThatFailsOrIsInterrupted` |
+| A platform that cannot run one is not asked for a container with a gateway instead | `TestOfflineNeedsAPlatformThatCan` |
+| On a real engine, that container has no IPv4 route, reaches neither an address nor a name, and its output arrives while it runs | `TestIntegrationContainer/without_a_network` |
+| The grant confirms only the extra gateway ports that the gateway serves, and the relay of the container gets that port | `TestAccess`, `TestPortsAndWaivers` |
 | On a real engine: scene 9, and nothing is left after closing or after a crash (`go test -tags integration -run '^TestIntegration' .`) | `TestIntegrationContainer`, `TestIntegrationLeftovers` |
 | A change that cannot be recorded does not happen, and events wait out an absent audit store | `TestNothingChangesUnrecorded`, `TestAuditStoreOffAndOnLosesNothing` |
 | Shutdown waits for page requests that still run, but not for one that does not end | `TestCloseWaitsForPageRequests`, `TestCloseDoesNotWaitForever` |
@@ -379,6 +408,6 @@ differently:
 `go test ./...` runs every scene on loopback with random ports:
 `step1_test.go` (scenes 1 to 4 and that secrets are nowhere to be read),
 `step2_test.go` (5 and 6), `step3_test.go` (7 and 8), `page_test.go`,
-`explain_test.go` and `close_test.go`. The
+`explain_test.go`, `offline_test.go` and `close_test.go`. The
 `guarantees*_test.go` files hold the promises that the scenes do not show. Without `::1` they are skipped, except
 in CI (`CI` set), where they fail.

@@ -78,6 +78,7 @@ func TestDockerFlags(t *testing.T) {
 	for name, cfg := range map[string]Config{
 		"docker with follow":           {Docker: true, Follow: "http://127.0.0.1:1", FollowerToken: newSecret("x")},
 		"gateway address without flag": {DockerGateway: "192.0.2.1"},
+		"no network without docker":    {NoNetwork: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -251,6 +252,14 @@ func TestAccess(t *testing.T) {
 	}
 	if got := leases("refused"); got != 0 {
 		t.Errorf("%d leases for refused starts", got)
+	}
+
+	// Of the extra ports, the grant confirms the one that the gateway serves.
+	served := n.workloads[0].network.tlsPort
+	other := startOf("ports", 1)
+	other.Spec.Gateway.Ports = []uint16{served, 1}
+	if granted, err := a.Grant(ctx, other); err != nil || !slices.Equal(granted.Ports, []uint16{served}) {
+		t.Errorf("granted ports %v, %v", granted.Ports, err)
 	}
 
 	older, err := a.Grant(ctx, startOf("job", 1))
@@ -633,7 +642,10 @@ func TestPortsAndWaivers(t *testing.T) {
 	t.Parallel()
 	ports := make(chan []uint16, 1)
 	n, logged := start(t, inMemory(notingPlatform{isolationtest.NewFake(), ports}, nil))
-	if got, want := <-ports, []uint16{80, 443, n.workloads[0].network.tlsPort}; !slices.Equal(got, want) {
+	got, want := <-ports, []uint16{80, 443, n.workloads[0].network.tlsPort}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
 		t.Errorf("ports %v, want %v", got, want)
 	}
 	waivers := n.container.Load().report.Waivers

@@ -188,6 +188,58 @@ func TestIntegrationContainer(t *testing.T) { //nolint:paralleltest // one engin
 	if left := onEngine(t, prefix); len(left) != 0 {
 		t.Errorf("left on the engine: %v\n%s", left, logged)
 	}
+	t.Run("without a network", func(t *testing.T) { offlineOnEngine(t, cfg.Out) })
+}
+
+// marks collects output and notes when each of the marks first showed.
+type marks struct {
+	logs
+	want []string
+	at   map[string]time.Time
+}
+
+// Write implements io.Writer. One goroutine writes the output of a workload.
+func (m *marks) Write(p []byte) (int, error) {
+	n, err := m.logs.Write(p)
+	for _, w := range m.want {
+		if _, seen := m.at[w]; !seen && strings.Contains(m.String(), w) {
+			m.at[w] = time.Now()
+		}
+	}
+	return n, err
+}
+
+// offlineOnEngine runs -docker -no-network.
+func offlineOnEngine(t *testing.T, out string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	logged := &logs{}
+	cfg := integrationConfig(out)
+	cfg.NoNetwork, cfg.Logger = true, slog.New(slog.NewTextHandler(logged, nil))
+	output := &marks{want: []string{"working: 1", "== done"}, at: map[string]time.Time{}}
+	if err := runOffline(ctx, cfg, output); err != nil {
+		t.Fatalf("run: %v\n%s\n%s", err, output, logged)
+	}
+	t.Log(output.String())
+	for _, want := range []string{
+		"IPv4 routes: 0", "working: 3", "an address: curl exit", "a name: curl exit", "== done",
+	} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("the output lacks %q", want)
+		}
+	}
+	// The script sleeps for three seconds between the two: output that only
+	// came at the end would show them together.
+	if between := output.at["== done"].Sub(output.at["working: 1"]); between < time.Second {
+		t.Errorf("the output was not followed: %v between the first line and the last", between)
+	}
+	dir, err := filepath.Abs(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left := onEngine(t, namePrefix(dir+"\x00offline")); len(left) != 0 {
+		t.Errorf("left on the engine: %v\n%s", left, logged)
+	}
 }
 
 // A program that is killed leaves its container, and the next start with the

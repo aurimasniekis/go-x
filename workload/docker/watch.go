@@ -99,8 +99,12 @@ func (in *instance) supervise(ctx context.Context, stream <-chan event) {
 // judgeEvent returns why an event breaks the isolation, or nothing.
 func (in *instance) judgeEvent(ctx context.Context, ev event, restarts *int) string {
 	s := in.box
-	if s.mode == noNetwork {
+	switch s.mode {
+	case noNetwork:
 		return judgeNoNetwork(s, ev)
+	case viaSocket:
+		return in.judgeSocketRelay(ctx, ev, restarts)
+	case viaRelay:
 	}
 	switch ev.Type {
 	case "network":
@@ -149,6 +153,34 @@ func judgeNoNetwork(s *sandbox, ev event) string {
 	return ""
 }
 
+// judgeSocketRelay returns why an event breaks a workload of
+// [WithSocketRelay]. Its namespace is that of a workload without a network; the
+// relay and the pipe are its only way out.
+func (in *instance) judgeSocketRelay(ctx context.Context, ev event, restarts *int) string {
+	s := in.box
+	switch ev.Type {
+	case "network":
+		switch ev.Actor.Attributes["container"] {
+		case s.holderID, s.workloadID, s.relayID:
+			return "the network of a workload without one was changed"
+		case s.pipeID:
+			if ev.Action != "connect" || ev.Actor.ID != in.pf.uplinkID {
+				return "the network of the pipe was changed"
+			}
+		}
+	case "container":
+		switch ev.Actor.ID {
+		case s.holderID:
+			return "the holder ended or was changed"
+		case s.pipeID:
+			return "the pipe ended or was changed"
+		case s.relayID:
+			return in.checkRelay(ctx, restarts)
+		}
+	}
+	return ""
+}
+
 // checkRelay looks at the relay after an event about it. A relay that lost its
 // interface is started again; the events of the engine that took it away have
 // their own judgement.
@@ -179,7 +211,7 @@ func (in *instance) recheck(ctx context.Context, restarts *int) string {
 	if e.identity() != in.pf.engine.identity() {
 		return "the engine changed"
 	}
-	relayed := in.box.mode == viaRelay
+	relayed := in.box.mode != noNetwork
 	if relayed {
 		c, err := in.p.inspect(ctx, in.box.relayID)
 		if err != nil {

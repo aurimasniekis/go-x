@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,13 +17,17 @@ import (
 
 func fakeFixture(t *testing.T) isolationtest.Fixture {
 	t.Helper()
+	return fakeFixtureWith(t, false)
+}
+
+func fakeFixtureWith(t *testing.T, socketRelay bool) isolationtest.Fixture {
+	t.Helper()
 	f := newFake(t)
-	var platforms []*Platform
-	create := func() isolation.Platform {
-		p := f.platform(t, WithCheckInterval(20*time.Millisecond))
-		platforms = append(platforms, p)
-		return p
+	opts := []Option{WithCheckInterval(20 * time.Millisecond)}
+	if socketRelay {
+		opts = append(opts, WithSocketRelay())
 	}
+	create := func() isolation.Platform { return f.platform(t, opts...) }
 	inject := func(pattern string) func() func() {
 		return func() func() { return f.failOn(pattern) }
 	}
@@ -44,7 +49,7 @@ func fakeFixture(t *testing.T) isolationtest.Fixture {
 			return nil
 		}
 	}
-	return isolationtest.Fixture{
+	fixture := isolationtest.Fixture{
 		Platform: create(),
 		Launch: isolation.Launch{
 			ID: "conformance", Generation: 1, Image: workImage, DNS: true, GatewayToken: staticToken(goodToken),
@@ -151,6 +156,11 @@ func fakeFixture(t *testing.T) isolationtest.Fixture {
 					out = out || name != "none"
 				}
 			}
+			// A pipe on a network is a way out of a namespace without an
+			// interface: its relay shares that namespace and the socket.
+			if pipe := f.role("pipe", l.ID, l.Generation); pipe != nil {
+				out = out || len(pipe.networks) > 0
+			}
 			return out, nil
 		},
 		Write: func(_ context.Context, l isolation.Launch, stdout, stderr string) error {
@@ -200,6 +210,19 @@ func fakeFixture(t *testing.T) isolationtest.Fixture {
 		NeedsToken: true,
 		Timeout:    10 * time.Second,
 	}
+	if socketRelay {
+		// No network is made or connected for a workload; there is a pipe.
+		fixture.Failures = slices.DeleteFunc(fixture.Failures, func(x isolationtest.Failure) bool {
+			return x.Name == "the network" || x.Name == "the uplink"
+		})
+		fixture.Failures = append(fixture.Failures,
+			step("the pipe", isolationtest.OpPrepare, "POST /containers/create\\?pipe"),
+			step("the output of the pipe", isolationtest.OpPrepare, "GET /containers/c[0-9]+/logs"))
+		gone := isolationtest.Change{Name: "the pipe gone", Apply: die("pipe")}
+		fixture.Changes = append(fixture.Changes, gone)
+		fixture.Breaks = append(fixture.Breaks, gone)
+	}
+	return fixture
 }
 
 // attach does what an engine allows for a container in network mode none: it

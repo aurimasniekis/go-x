@@ -63,6 +63,9 @@ type Config struct {
 	// Docker starts an ordinary container behind the gateway, on the engine
 	// of DOCKER_HOST.
 	Docker bool
+	// NoNetwork, with Docker, runs one container without a network instead of
+	// serving.
+	NoNetwork bool
 	// DockerGateway is the IPv4 address of this machine that containers
 	// reach. Empty: found out from the engine.
 	DockerGateway string

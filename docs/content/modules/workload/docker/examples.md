@@ -228,3 +228,46 @@ not validated: true
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/docker#example-Platform.ValidateNoNetwork)
+
+## WithSocketRelay
+
+With WithSocketRelay a workload with a gateway has no network interface besides the loopback: its relay reaches the gateway through a pipe. The profile needs no waiver, and no Subnet is given. The stand-in refuses the workload, as an engine does that cannot isolate.
+
+```go
+engine := standIn()
+defer engine.Close()
+p, err := newPlatform(engine.URL, docker.WithSocketRelay())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+ctx := context.Background()
+in, err := p.Prepare(ctx, isolation.Launch{
+    ID: "build-44", Generation: 1,
+    // Programs need no proxy settings here either.
+    Image: "alpine:3", Command: []string{"wget", "-qO-", "http://example.com"},
+    DNS: true,
+    GatewayToken: func(context.Context) (string, time.Time, error) {
+        return "token of this workload", time.Now().Add(time.Hour), nil
+    },
+})
+if err != nil {
+    _, refused := errors.AsType[*isolation.RefusedError](err)
+    fmt.Println("refused:", refused)
+    return
+}
+defer func() { _ = in.Close(ctx) }()
+if err := in.Start(ctx); err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println(in.Wait(ctx))
+```
+
+Output:
+
+```text
+refused: true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/docker#example-WithSocketRelay)

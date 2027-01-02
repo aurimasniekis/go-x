@@ -89,6 +89,20 @@ For each workload generation, all named and labelled with the prefix:
 | workload container | shares the holder's namespace; no process until `Start` |
 | two volumes | the injected files, and the relay's configuration |
 
+With [`WithSocketRelay`](isolation.md#with-a-pipe) there is no network, and
+instead:
+
+| Object | Purpose |
+| ------ | ------- |
+| pipe container | on the uplink; serves the socket and carries it to the gateway; no token |
+| relay container | in the holder's namespace, listening on `127.0.0.1`; holds the token |
+| holder container | network mode `none`; holds the workload's network namespace |
+| workload container | shares the holder's namespace; no process until `Start` |
+| three volumes | the injected files, the relay's configuration, and the socket |
+
+The pipe has a stop timeout of ten seconds, above the five in which it ends its
+connections. Each generation has its own pipe and volume.
+
 Without a network there are only the holder, the workload's container and, if
 something is mounted, one volume with the container that fills it.
 

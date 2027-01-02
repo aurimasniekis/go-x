@@ -6,8 +6,8 @@ summary: "What Start does, how a workload ends, revocation, leftovers after a cr
 
 ## What Start does
 
-1. Checks the `Spec`: an unknown network or TLS mode, or a profile wider than
-   the Runner's, is refused here.
+1. Checks the `Spec`: an unknown network or TLS mode, an extra gateway port
+   that cannot be one, or a profile wider than the Runner's, is refused here.
 2. Checks the platform with that profile (its `Validate`), unless the same
    profile passed within [`WithPreflightTTL`](../options.go).
 3. Asks the `Access` for a grant.
@@ -15,7 +15,12 @@ summary: "What Start does, how a workload ends, revocation, leftovers after a cr
    [helper binary](../../bootstrap).
 5. Prepares the workload (the platform's `Prepare`), which checks the real
    objects.
-6. Starts it.
+6. Checks the report of the instance itself: it has to pass the profile
+   (`isolation.Report.Check`) and say the same about the network as the `Spec`
+   asked for. A platform that gets this wrong starts nothing.
+7. Starts it.
+
+[Without a network](#without-a-network) steps 3 and 4 are left out.
 
 A step that fails, panics or finds the context ended makes `Start` revoke the
 grant and then remove what was made. A panic goes on to the caller.
@@ -48,13 +53,68 @@ does not trust the gateway's certificates: its connections fail.
 | `Spec.Gateway` | Effect |
 | -------------- | ------ |
 | zero | ports 80, 443 and the proxy's; DNS; proxy variables |
-| `NoTransparent` | the platform is asked to accept the proxy's port only |
+| `Ports` | those TCP ports as well, each confirmed by the `Access` |
+| `NoTransparent` | the platform is asked to accept the proxy's port and those of `Ports`, not 80 and 443 |
 | `NoProxy` | no proxy variables; ports 80 and 443 |
 | `NoDNS` | no name resolves. A proxy works only with an address as its URL |
 | `TLS` | handed to the `Access`; the Runner enforces nothing of it |
 
-`NoNetwork` is refused with `ErrUnsupported`: an `isolation.Platform` has no
-way to start a workload without its gateway.
+## Extra gateway ports
+
+For TLS or HTTP on a port other than 443 or 80:
+
+```go
+w, err := runner.Start(ctx, workload.Spec{
+  Image:   "alpine:3",
+  Gateway: workload.Gateway{Ports: []uint16{8443}},
+})
+```
+
+The `Access` lists the port in `Grant.Ports`, otherwise the start fails with
+`ErrInvalidGrant` and nothing is prepared: an `Access` written before the field
+is refused, not obeyed. A port that the `Access` lists and the `Spec` does not
+is never opened. 0, 53, 80, 443 and a port named twice are `ErrInvalidSpec`.
+
+- The ports are TCP only.
+- The platform limits how many it takes; `workload/docker` takes 64 in all.
+- An open port gives no access by itself. The gateway decides, by the TLS
+  server name or the HTTP host, so a protocol with neither needs support there.
+
+## Without a network
+
+```go
+w, err := runner.Start(ctx, workload.Spec{
+  Image:     "alpine:3",
+  Command:   []string{"sh", "-c", "ip address"},
+  Isolation: workload.Isolation{Network: workload.NoNetwork},
+})
+```
+
+The workload reaches nothing, not even the gateway.
+
+- The platform has to be an `isolation.NoNetworkPlatform`, as
+  [workload/docker](../../docker) is. Otherwise `Start` and `Validate` return
+  `ErrInvalidSpec` with `ErrUnsupported` before anything is created. A workload
+  with a gateway is never started instead.
+- A type that wraps a platform hides the interface unless it has its methods.
+  A wrapper that embeds a concrete platform brings them along, past what its
+  `Prepare` adds.
+- The `Access` is not called: no grant, token, helper binary, trust file or
+  proxy variable. `New` still needs an `Access` and a `BinaryProvider`.
+- The `Spec` has no `Policies`, a zero `Gateway` and no `gateway.` guarantee in
+  `Require`, otherwise `ErrInvalidSpec`.
+- The report has `NoNetwork` set and no `gateway.` finding. The profile is the
+  same; a guarantee of the gateway is neither demanded nor reported.
+- A waiver that the Runner gives for the sake of its gateway workloads applies
+  here too. A Runner that waives `no_host` for them should have
+  `Require: []isolation.Guarantee{isolation.NoHost}` in the `Isolation` of a
+  `Spec` without a network.
+- A check of the platform for one mode does not count for the other.
+
+How far "nothing" holds is the platform's to say. What the workload writes, its
+exit code and its timing still leave it, and it shares the host's kernel. On a
+Docker Engine, whoever can call the Engine API can attach a network later; see
+[without a network](../../docker) there.
 
 ## The isolation profile
 
@@ -82,8 +142,16 @@ even when waived; accepting that is an option of the platform.
 | ---- | ------------ |
 | `Wait` | blocks until the container has stopped; returns the exit code |
 | `Logs` | writes the output so far; works until `Close` |
+| `FollowLogs` | writes the output so far and then what comes, until the workload ends |
 | `Revoke` | ends the grant; the container stays |
 | `Close` | ends the grant, then stops the container and removes everything |
+
+`FollowLogs` returns nil when the workload has ended and all its output is
+written; `Wait` says how it ended. It ends with its context too. Some platforms
+keep both streams in one log and write all of it to stdout, and output that the
+platform has rotated away is not seen. When the platform cannot follow it
+returns `ErrUnsupported`; use `Logs`. Follow before `Close`: after it,
+`FollowLogs` may fail, and a `Close` can cut it short.
 
 There is no stop that keeps the container, because the platform has none. To
 end a job and keep its output, `Revoke`, read the `Logs`, then `Close`.
@@ -173,6 +241,7 @@ its access ends when the token expires.
 | ----- | ------- |
 | `*isolation.RefusedError` (`errors.As`) | the platform refused; guarantee, reason and remedy |
 | `ErrInvalidSpec`, with `ErrWidens` or `ErrUnsupported` | the `Spec` cannot be used |
+| `ErrUnsupported` alone | `FollowLogs`: the platform cannot follow |
 | `ErrUnknownPolicy` | the `Access` does not know a name |
 | `ErrInvalidGrant` | the `Access` returned something unusable, such as an expired token without `Renew` |
 | `ErrRevoke` | a grant may still work |

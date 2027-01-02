@@ -284,6 +284,29 @@ type env struct {
 	hostIP   netip.Addr      // an address of this host that containers reach
 	bridgeIP netip.Addr      // the gateway of the default network
 	opts     []docker.Option // of every platform on it
+	socket   bool            // the platforms have WithSocketRelay
+}
+
+// newSocketEnv is newEnv for platforms with WithSocketRelay, whose launches
+// have the zero Profile.
+func newSocketEnv(t *testing.T) *env {
+	t.Helper()
+	e := newEnv(t)
+	e.useSocketRelay()
+	return e
+}
+
+func (e *env) useSocketRelay() {
+	e.socket, e.opts = true, append(slices.Clone(e.opts), docker.WithSocketRelay())
+}
+
+// profile is what a launch of a workload with a gateway has to waive: nothing
+// with WithSocketRelay.
+func (e *env) profile() isolation.Profile {
+	if e.socket {
+		return isolation.Profile{}
+	}
+	return allowed()
 }
 
 var envCount atomic.Int32
@@ -448,7 +471,7 @@ func (e *env) launch(id, image string, command ...string) isolation.Launch {
 	return isolation.Launch{
 		ID: id, Generation: 1, Image: image, Command: command, DNS: true,
 		GatewayToken: func(context.Context) (string, time.Time, error) { return e.gateway.token, time.Time{}, nil },
-		Profile:      allowed(),
+		Profile:      e.profile(),
 	}
 }
 
@@ -554,6 +577,7 @@ type upstream struct {
 	server *httptest.Server
 	mu     sync.Mutex
 	hits   map[string]int
+	cut    atomic.Int32 // streams that the client gave up
 }
 
 func (u *upstream) total() (n int) {
@@ -580,6 +604,10 @@ func newUpstream(t *testing.T) *upstream {
 		u.mu.Unlock()
 		w.Header().Set("Content-Type", "text/plain")
 		switch r.URL.Path {
+		case "/stream":
+			u.stream(w, r)
+		case "/flood":
+			flood(w)
 		case "/repo.git/info/refs":
 			_, _ = io.WriteString(w, strings.Repeat("a1", 20)+"\trefs/heads/main\n")
 		case "/repo.git/HEAD":
@@ -590,6 +618,44 @@ func newUpstream(t *testing.T) *upstream {
 	}))
 	t.Cleanup(u.server.Close)
 	return u
+}
+
+// stream sends lines until the client is gone, and at most two minutes.
+func (u *upstream) stream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		return
+	}
+	end := time.After(2 * time.Minute)
+	for {
+		if _, err := io.WriteString(w, "line\n"); err != nil {
+			u.cut.Add(1)
+			return
+		}
+		flusher.Flush()
+		select {
+		case <-r.Context().Done():
+			u.cut.Add(1)
+			return
+		case <-end:
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// flood writes as fast as the client reads, until it is gone, and at most a
+// minute.
+func flood(w http.ResponseWriter) {
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Minute)); err != nil {
+		return
+	}
+	chunk := make([]byte, 64<<10)
+	for {
+		if _, err := w.Write(chunk); err != nil {
+			return
+		}
+	}
 }
 
 // allowedHost is the one name the gateway forwards.
@@ -765,16 +831,23 @@ func serverCertificate(t *testing.T, name string) (tls.Certificate, []byte) {
 }
 
 func TestIntegrationPreflight(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
-	p := e.platform(t)
 	e.record(t)
-	report, err := p.Validate(t.Context(), allowed())
+	preflight(t, e)
+}
+
+func preflight(t *testing.T, e *env) {
+	t.Helper()
+	p := e.platform(t)
+	report, err := p.Validate(t.Context(), e.profile())
 	for _, f := range report.Findings {
 		t.Log(f.Guarantee, f.Level, f.Evidence, f.Probes, f.Detail)
 		switch f.Guarantee {
 		case isolation.NoHost:
-			if f.Level == isolation.Enforced || !slices.Contains(f.Probes, "bound_udp") {
-				t.Error("no_host is enforced, or no bound socket was tried")
+			// It is enforced only where the workload has no interface.
+			if (f.Level == isolation.Enforced) != e.socket || !slices.Contains(f.Probes, "bound_udp") {
+				t.Error("no_host is enforced or not, or no bound socket was tried:", f.Level)
 			}
 		case isolation.NoVsock:
 			// The control made a socket without a filter, and the workload
@@ -788,8 +861,8 @@ func TestIntegrationPreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log("platform:", report.Platform, report.Support)
-	if _, err := p.Validate(t.Context(), isolation.Profile{}); err == nil {
-		t.Error("a profile without a waiver is not refused")
+	if _, err := p.Validate(t.Context(), isolation.Profile{}); (err == nil) != e.socket {
+		t.Error("a profile without a waiver:", err)
 	}
 }
 
@@ -815,6 +888,7 @@ func (e *env) record(t *testing.T) {
 // workload's network. The workload has none on its interface, also not the
 // link-local address that a datagram to every node of the link needs.
 func TestIntegrationNoIPv6(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	const everyNode = "[ff02::1%eth0]:9000"
 	l := e.attackLaunch(t, "no-ipv6", "bound", []string{everyNode})
@@ -834,7 +908,12 @@ func TestIntegrationNoIPv6(t *testing.T) {
 // An image that carries the labels of the platform and declares a volume with
 // a slash at its end: the workload runs, and a Sweep that wants it leaves it.
 func TestIntegrationImageLabels(t *testing.T) {
-	e := newEnv(t)
+	t.Parallel()
+	imageLabels(t, newEnv(t))
+}
+
+func imageLabels(t *testing.T, e *env) {
+	t.Helper()
 	source := e.prefix + "-test-source"
 	spec := map[string]any{"Image": e.alpine, "Cmd": []string{"true"}}
 	if status := e.proxy.call(t, http.MethodPost, "/containers/create", url.Values{"name": {source}}, spec, nil); status != http.StatusCreated {
@@ -899,7 +978,12 @@ func TestIntegrationImageLabels(t *testing.T) {
 // curl and git do not know of any proxy: their names resolve to the relay and
 // their connections arrive at the gateway, which decides by the name.
 func TestIntegrationProxyIgnoringClients(t *testing.T) {
-	e := newEnv(t)
+	t.Parallel()
+	proxyIgnoringClients(t, newEnv(t))
+}
+
+func proxyIgnoringClients(t *testing.T, e *env) {
+	t.Helper()
 	direct := net.JoinHostPort(e.hostIP.String(), strconv.Itoa(portOf(t, e.gateway.forbidden.server.URL)))
 	script := `set -x
 curl -sS --max-time 20 http://upstream.test/by-curl; echo "curl=$?"
@@ -909,6 +993,7 @@ git ls-remote http://forbidden.test/repo.git; echo "forbidden-git=$?"
 curl -sS --max-time 20 -f -H 'Host: forbidden.test' http://upstream.test/by-header; echo "header=$?"
 curl -sS --max-time 5 http://` + direct + `/by-address; echo "address=$?"
 curl -sS --max-time 5 http://192.0.2.1/by-address; echo "outside=$?"
+curl -sS --max-time 20 -o /dev/null -w 'remote=%{remote_ip}\n' http://upstream.test/where
 `
 	code, out := run(t, e.platform(t), e.launch("curl-git", imageFrom("DOCKER_TOOLS_IMAGE", toolsImage), "sh", "-c", script))
 	t.Log(out)
@@ -924,6 +1009,10 @@ curl -sS --max-time 5 http://192.0.2.1/by-address; echo "outside=$?"
 		if strings.Contains(out, bad) {
 			t.Errorf("%q in the output", bad)
 		}
+	}
+	// With WithSocketRelay the names are those of the loopback.
+	if strings.Contains(out, "remote=127.0.0.1") != e.socket || !strings.Contains(out, "remote=") {
+		t.Error("the address of the allowed name")
 	}
 	u, f := e.gateway.upstream, e.gateway.forbidden
 	if u.count("/by-curl") != 1 || u.count("/repo.git/info/refs") != 1 {
@@ -1037,7 +1126,7 @@ func (e *env) conformanceFixture(t *testing.T) isolationtest.Fixture {
 	foreign, target := e.foreignImage(t)
 	// It runs until it is told to end.
 	launch := e.launch("conformance", image, "sh", "-c", "while [ ! -e /tmp/exit ]; do sleep 0.1; done")
-	return isolationtest.Fixture{
+	fixture := isolationtest.Fixture{
 		Platform: create(),
 		Launch:   launch,
 		Objects: func(context.Context) ([]isolationtest.Object, error) {
@@ -1109,6 +1198,11 @@ func (e *env) conformanceFixture(t *testing.T) isolationtest.Fixture {
 					out = out || name != "none"
 				}
 			}
+			// A pipe on a network is a way out of a namespace without an
+			// interface: its relay shares that namespace and the socket.
+			if pipe := e.find(t, "pipe", l.ID, l.Generation); pipe != "" {
+				out = out || len(e.inspect(t, pipe).NetworkSettings.Networks) > 0
+			}
 			return out, nil
 		},
 		Write: func(_ context.Context, l isolation.Launch, stdout, stderr string) error {
@@ -1141,6 +1235,28 @@ func (e *env) conformanceFixture(t *testing.T) isolationtest.Fixture {
 		NeedsToken: true,
 		Timeout:    2 * time.Minute,
 	}
+	if e.socket {
+		// No network is made or connected for a workload; there is a pipe.
+		fixture.Failures = slices.DeleteFunc(fixture.Failures, func(f isolationtest.Failure) bool {
+			return f.Name == "the network" || f.Name == "the uplink"
+		})
+		fixture.Failures = append(fixture.Failures,
+			step("the pipe", isolationtest.OpPrepare, `POST /containers/create\?pipe`),
+			step("the output of the pipe", isolationtest.OpPrepare, "GET /containers/[0-9a-f]+/logs"))
+		// The engine connects no network to a holder in mode none until
+		// "none" is disconnected from it.
+		for _, changes := range [][]isolationtest.Change{fixture.Changes, fixture.Breaks} {
+			for i := range changes {
+				if changes[i].Name == "a second network on the holder" {
+					changes[i] = fixture.NoNetworkChanges[0]
+				}
+			}
+		}
+		gone := isolationtest.Change{Name: "the pipe killed", Apply: kill("pipe")}
+		fixture.Changes = append(fixture.Changes, gone)
+		fixture.Breaks = append(fixture.Breaks, gone)
+	}
+	return fixture
 }
 
 // exec runs a command in a running container, which has to end with 0.
@@ -1187,9 +1303,16 @@ func attachToNone(base, container string) error {
 // be verified: a rule for an optional interface that the platform lost would
 // have no result.
 func TestIntegrationConformance(t *testing.T) {
+	t.Parallel()
+	conformance(t, newEnv)
+}
+
+func conformance(t *testing.T, env func(*testing.T) *env) {
+	t.Helper()
 	verified := map[isolationtest.Rule]bool{}
 	for _, r := range isolationtest.Check(t, func(t *testing.T) isolationtest.Fixture {
-		return newEnv(t).conformanceFixture(t)
+		t.Helper()
+		return env(t).conformanceFixture(t)
 	}) {
 		if r.Status() != isolationtest.Verified {
 			t.Error(r.String())
@@ -1256,6 +1379,7 @@ func (e *env) noNetworkAttack(t *testing.T, p *docker.Platform, id string, targe
 // attached to it. The metadata address is tried where the engine can have it
 // apart from its host; the test with an engine of its own always does.
 func TestIntegrationNoNetwork(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	p := e.platform(t)
 	report, err := p.ValidateNoNetwork(t.Context(), isolation.Profile{})
@@ -1267,7 +1391,7 @@ func TestIntegrationNoNetwork(t *testing.T) {
 	}
 
 	host := newHostListener(t)
-	targets := targetsFor(host.port, append(hostAddresses(t), e.bridgeIP)...)
+	targets := targetsFor(host.port, append(lastingAddresses(t), e.bridgeIP)...)
 	// An ordinary container does not reach every address of every host, such
 	// as one of another bridge; those are tried without a control below.
 	reachable := e.container(t, "bridge", "attack", targets...).wait(t, "DONE")
@@ -1350,6 +1474,7 @@ func runOffline(t *testing.T, p *docker.Platform, l isolation.Launch) (int, stri
 // but not after "none" was disconnected. The events break it, also when the
 // network is gone again before anything was read back.
 func TestIntegrationNoNetworkAttach(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	in, err := e.platform(t, docker.WithCheckInterval(time.Hour)).PrepareNoNetwork(t.Context(),
 		offline(e.launch("attach", e.alpine, "sleep", "600")))
@@ -1398,7 +1523,12 @@ const startsAtOnce = 4
 // that the whole integration suite hit its time limit. For a longer run, set
 // GOX_DOCKER_STARTS=200 by hand.
 func TestIntegrationManyStarts(t *testing.T) {
-	e := newEnv(t)
+	t.Parallel()
+	manyStarts(t, newEnv(t))
+}
+
+func manyStarts(t *testing.T, e *env) {
+	t.Helper()
 	count := 50
 	if v, err := strconv.Atoi(os.Getenv("GOX_DOCKER_STARTS")); err == nil {
 		count = v
@@ -1448,7 +1578,12 @@ func TestIntegrationManyStarts(t *testing.T) {
 
 // What a process left behind when it died is removed by another.
 func TestIntegrationSweep(t *testing.T) {
-	e := newEnv(t)
+	t.Parallel()
+	sweep(t, newEnv(t))
+}
+
+func sweep(t *testing.T, e *env) {
+	t.Helper()
 	image := e.alpine
 	dead := e.platform(t)
 	for _, id := range []string{"gone", "kept"} {
