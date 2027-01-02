@@ -15,7 +15,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,21 +70,6 @@ type container struct {
 	closing sync.Mutex
 }
 
-// extraPort makes the relay of a workload accept one more port. The fake
-// services listen on a high port, because an unprivileged program cannot
-// listen on 443, and a workloads.Spec cannot name ports. With services on 443
-// there is no need for this.
-type extraPort struct {
-	isolation.Platform
-	port uint16
-}
-
-// Prepare implements isolation.Platform.
-func (p extraPort) Prepare(ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
-	l.Ports = append(slices.Clone(l.Ports), p.port)
-	return p.Platform.Prepare(ctx, l)
-}
-
 // namePrefix begins the names of everything on the engine. It is the same at
 // the next start with the same -out directory, so that Sweep finds what a
 // process that was killed has left, and different for another directory.
@@ -125,6 +109,10 @@ func (n *Node) openContainer(ctx, background context.Context) error {
 	}}
 	n.access = c.access
 	c.access.granted = func(id string) { c.identity = id }
+	// The fake services listen on a high port, because an unprivileged program
+	// cannot listen on 443. With services on 443 there is no extra port.
+	port := n.workloads[0].network.tlsPort
+	c.access.ports = []uint16{port}
 	gatewayAt, err := n.serveRelay(ctx, background, c.access, host.address)
 	if err != nil {
 		return err
@@ -133,9 +121,7 @@ func (n *Node) openContainer(ctx, background context.Context) error {
 	if err != nil {
 		return err
 	}
-	// The fake services of build-agent's port answer every host name.
-	port := n.workloads[0].network.tlsPort
-	runner, err := workloads.New(extraPort{platform, port}, host.binaries, c.access,
+	runner, err := workloads.New(platform, host.binaries, c.access,
 		// The one waiver. Everything else has to be shown.
 		workloads.WithProfile(isolation.Profile{Waive: map[isolation.Guarantee]string{isolation.NoHost: noHostReason}}),
 		workloads.WithLogger(n.log.With(slog.String("component", "workload"))),
@@ -172,7 +158,9 @@ func (n *Node) openContainer(ctx, background context.Context) error {
 		Command: []string{"bash", "-c", containerScript},
 		Env:     map[string]string{"PORT": strconv.Itoa(int(port)), "HOME": "/tmp"},
 		WorkDir: "/tmp", User: "65534",
-		Gateway:  workloads.Gateway{NoProxy: true}, // transparent access only
+		// Transparent access only, on 443, 80 and the fake services' port. The
+		// Access has to confirm that port in its grant.
+		Gateway:  workloads.Gateway{NoProxy: true, Ports: []uint16{port}},
 		Policies: []string{policyEgress},
 	}
 	n.log.Info("checking the isolation and starting the container; the first run pulls the image", "image", spec.Image)
@@ -223,21 +211,9 @@ func (n *Node) logReport(r isolation.Report) {
 // TLS 1.3 only and refuses a stream without a working token.
 func (n *Node) serveRelay(ctx, background context.Context, a *access, address netip.Addr) (docker.Gateway, error) {
 	var none docker.Gateway
-	// An authority of its own, which no workload is told to trust.
-	authority, err := ca.New(ca.NewMemory(), plainSealer{})
+	authority, rootsPEM, err := relayAuthority(ctx)
 	if err != nil {
-		return none, fmt.Errorf("relay authority: %w", err)
-	}
-	if _, err := authority.Create(ctx, "relay", ca.Spec{}); err != nil {
-		return none, fmt.Errorf("relay authority: %w", err)
-	}
-	roots, _, err := authority.Roots(ctx, "relay")
-	if err != nil {
-		return none, fmt.Errorf("relay authority: %w", err)
-	}
-	var rootsPEM []byte
-	for _, r := range roots {
-		rootsPEM = append(rootsPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: r.Raw})...)
+		return none, err
 	}
 	var lc net.ListenConfig
 	raw, err := lc.Listen(ctx, "tcp4", netip.AddrPortFrom(address, 0).String())
@@ -284,6 +260,27 @@ func (n *Node) serveRelay(ctx, background context.Context, a *access, address ne
 	})
 	n.runLogged(background, "relay listener", relays.Serve)
 	return docker.Gateway{Address: at, ServerName: relayName, RootsPEM: rootsPEM}, nil
+}
+
+// relayAuthority is a certificate authority of its own for the relay listener,
+// which no workload is told to trust, and its root as PEM.
+func relayAuthority(ctx context.Context) (*ca.Manager, []byte, error) {
+	authority, err := ca.New(ca.NewMemory(), plainSealer{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("relay authority: %w", err)
+	}
+	if _, err := authority.Create(ctx, "relay", ca.Spec{}); err != nil {
+		return nil, nil, fmt.Errorf("relay authority: %w", err)
+	}
+	roots, _, err := authority.Roots(ctx, "relay")
+	if err != nil {
+		return nil, nil, fmt.Errorf("relay authority: %w", err)
+	}
+	var rootsPEM []byte
+	for _, r := range roots {
+		rootsPEM = append(rootsPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: r.Raw})...)
+	}
+	return authority, rootsPEM, nil
 }
 
 // dnsStreams remembers which token each open DNS stream came with, because a

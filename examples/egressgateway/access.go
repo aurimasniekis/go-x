@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -43,6 +44,9 @@ type access struct {
 	// gateway.Gateway.Disconnect.
 	disconnect func(id string)
 	policies   map[string]bool // the names that exist
+	// ports are the ports besides 80 and 443 that the gateway serves for a
+	// container.
+	ports []uint16
 	// granted, if set, is told the gateway identity of a new grant, for the
 	// page.
 	granted func(id string)
@@ -72,6 +76,15 @@ func (a *access) Grant(ctx context.Context, start workloads.Start) (workloads.Gr
 		return none, fmt.Errorf("roots: %w", err)
 	}
 
+	// The grant confirms only the extra ports that the gateway serves; the
+	// Runner refuses a start that asks for another.
+	var ports []uint16
+	for _, p := range s.Gateway.Ports {
+		if slices.Contains(a.ports, p) {
+			ports = append(ports, p)
+		}
+	}
+
 	attributes := maps.Clone(s.Labels)
 	if attributes == nil {
 		attributes = map[string]string{}
@@ -97,6 +110,7 @@ func (a *access) Grant(ctx context.Context, start workloads.Start) (workloads.Gr
 		a.granted(gatewayID(lease))
 	}
 	return workloads.Grant{
+		Ports:   ports,
 		Token:   token,
 		Roots:   roots,
 		Expires: lease.ExpiresAt,
