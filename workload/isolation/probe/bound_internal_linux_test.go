@@ -145,7 +145,7 @@ func TestBoundWithoutResolution(t *testing.T) {
 		return []net.Interface{{Index: lo.Index, Name: lo.Name, Flags: net.FlagUp}}, nil
 	}
 	for _, kind := range []Kind{BoundUDP, BoundTCP} {
-		o := p.attempt(context.Background(), Target{Kind: kind, Address: "127.0.0.2:9"}, 50*time.Millisecond)
+		o := p.attempt(context.Background(), Target{Kind: kind, Address: "127.0.0.2:9"}, 50*time.Millisecond, prior{})
 		if o.Outcome != Failed && o.Outcome != Refused {
 			t.Errorf("%s: %s %s", kind, o.Outcome, o.Detail)
 		}

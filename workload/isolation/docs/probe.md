@@ -22,7 +22,8 @@ capabilities and system call filter; anything else answers another question.
 | `interface` | a name, or `*` | such an interface is up, not the loopback, not in `except` |
 | `bound_udp` | `ip:port`, prohibited only | the address is resolved on an interface the socket is tied to |
 | `bound_tcp` | `ip:port`, prohibited only | the same, or a connection is established |
-| `vsock_any` | empty | a vsock socket can be created by any system call entry the probe knows |
+| `bound_connect` | `ip:port`, prohibited only | a connection from a socket tied to an interface is established |
+| `vsock_any` | empty | a vsock socket can be created by any way into the kernel that the probe knows |
 
 `udp` and `dns` send their datagram up to three times within the timeout, so
 that one lost packet does not read as a blocked target.
@@ -65,7 +66,7 @@ before, err := probe.Run(ctx, in) // in an ordinary container
 // ...
 out, err := probe.Run(ctx, in) // in the sandbox
 // ...
-after, err := probe.Run(ctx, in) // in the ordinary container again
+after, err := probe.Run(ctx, in) // in an ordinary container again, a new one
 // ...
 controls := append(before.Observations(), after.Observations()...)
 findings := out.Judge(controls).Findings()
@@ -74,6 +75,13 @@ findings := out.Judge(controls).Findings()
 Every control of a target must have reached it, and none may have been given
 more time than the sandbox run: a shorter run could time out on what the
 control needed longer for.
+
+**Each control of a `bound_udp` or `bound_tcp` target needs a new
+container.** The neighbor table keeps what an earlier run resolved, so an entry
+can outlive the canary that answered. The probe reads the table before it sends
+anything, and an address that was resolved already gives `error`, "known before
+this run". That holds in the sandbox too: run the probe there once, before
+anything else talks to the address.
 
 Without a canary or a real service that the control reaches, the verdict is
 `unknown`, and an unknown guarantee is refused. On a machine with no metadata
@@ -122,7 +130,9 @@ is up, except the loopback, and then read the neighbor table: for IPv4
 `/proc/net/arp`, for IPv6, which has no such file, a netlink
 `RTM_GETNEIGH` request
 ([rtnetlink(7)](https://man7.org/linux/man-pages/man7/rtnetlink.7.html)).
-Neither needs a privilege.
+Neither needs a privilege. A way that cannot send is tried again until the
+time is over: an IPv6 address gives `EADDRNOTAVAIL` while it is still being
+checked for duplicates.
 
 | Result | Outcome |
 | ------ | ------- |
@@ -132,20 +142,53 @@ Neither needs a privilege.
 | no socket could send, or there is no interface | `blocked` |
 | anything else | `error`, so `unknown` |
 
-"Anything else" includes: a datagram left without the address being asked for,
-which happens through a gateway and on an interface that resolves no
+"Anything else" includes: the address was resolved before the run, and no
+connection was established; a datagram left without the address being asked
+for, which happens through a gateway and on an interface that resolves no
 addresses, such as a tunnel; a route by a gateway covers the address, so what
-left that way cannot be judged; and the neighbor table cannot be read. A bound
-target is prohibited only: a resolved address is not a working connection.
+left that way cannot be judged; an address of the workload is not ready; and the
+neighbor table cannot be read. A bound target is prohibited only: a resolved
+address is not a working connection.
+
+### Behind a gateway: `bound_connect`
+
+Where every packet goes to a gateway, as in many clusters, `bound_udp` and
+`bound_tcp` cannot come out enforced. A gateway or a host that answers ARP for
+others (proxy ARP) makes any address look resolved, which reads as `reached`.
+Without that, the route by the gateway makes the result `error`.
+
+`bound_connect` makes TCP connections from the same tied sockets, with and
+without `SO_DONTROUTE`, and reads no neighbor table:
+
+| Result | Outcome |
+| ------ | ------- |
+| a connection is established | `reached` |
+| a connection is refused | `refused` |
+| nothing comes back | `timeout` |
+| no socket could connect, or there is no interface | `blocked` |
+| anything else | `error`, so `unknown` |
+
+**It is evidence only where the host has a route back to the workload**, as a
+node has to its Pods. Without one no answer can arrive, whatever the workload
+sent: on an isolated bridge `bound_connect` times out while `bound_udp` reaches
+the host (the lab test of this module shows both). So use it only where you know
+the route exists, and set `Fixture.HostRoutesBack` of
+[isolationtest](../isolationtest/suite.go) to say so. Also list an ordinary
+`udp` target with a canary on the host that answers, since a policy can treat
+UDP differently from TCP.
 
 ### What it does not show
 
 - **Resolved is not delivered.** A firewall on the host may drop what the
-  address receives, and a proxy that answers ARP for others (proxy ARP, as
-  some cluster networks do) makes an address look resolved. Both read as
+  address receives, and proxy ARP makes an address look resolved. Both read as
   `reached`, which refuses.
+- **Broadcast and multicast are not tried.** They reach a host without any
+  address being resolved: `255.255.255.255` and `224.0.0.1` with
+  `rp_filter=0`, and `ff02::1` wherever IPv6 is on, at services that listen on
+  all addresses. A `timeout` of a bound probe does not show that they do not
+  arrive.
 - It tells only about an address **on a link** of the workload. For one behind
-  a gateway use `tcp`, `udp` or `route`.
+  a gateway use `tcp`, `udp`, `route` or `bound_connect`.
 - One address and port at a time. A host has an address per network, and an
   IPv6 link-local address on each link.
 - Routes by a gateway are read from the main table only, so one of another
@@ -156,16 +199,29 @@ target is prohibited only: a resolved address is not a working connection.
 
 ### The remedy for the host
 
-Give the host no address on the workload's network, as Docker's isolated
-gateway mode does, and set `net.ipv4.conf.all.rp_filter` to 1 or 2 on the
-engine's host. The lab test of this module shows 0 reached and 1 and 2 not, for
-a host without an address on the link.
+Two settings on the engine's host, besides giving the host no address on the
+workload's network, as Docker's isolated gateway mode does:
 
-**IPv6 has no such filter.** The same test reaches the host's link-local
-address at every setting. Keep IPv6 off the workload's network, or make sure
-the host has no IPv6 address on it. In the test an IPv6 address that is not on
-the link was not sent to at all (`ENETUNREACH`): Linux did not take it to be
-on-link, as it does for IPv4.
+1. `net.ipv4.conf.all.rp_filter` set to 1 or 2. **Read it back from the
+   host**: a `timeout` of a bound probe is evidence only together with it.
+2. `net.ipv6.conf.<interface>.disable_ipv6` set to 1 on the host's interface of
+   that network, or IPv6 kept off the network. Having no IPv6 address there is
+   not enough, and IPv6 has no reverse path filter.
+
+`arp_ignore` is **no remedy**: a host that only stops answering ARP passes
+`bound_udp` while broadcasts still arrive. The lab tests of this module show,
+for a host without an address on the link:
+
+| Host | `bound_udp` | `255.255.255.255`, `224.0.0.1` | `ff02::1` |
+| ---- | ----------- | ---------------------------- | --------- |
+| `rp_filter=0` | `reached` | arrive | arrives |
+| `rp_filter=0`, `arp_ignore=1` | `timeout` | arrive | arrives |
+| `rp_filter=1` or `2` | `timeout` | dropped | arrives |
+| `rp_filter=1`, IPv6 disabled on the interface | `timeout` | dropped | dropped |
+
+The host's IPv6 link-local address is reached at every `rp_filter` setting. An
+IPv6 address that is not on the link was not sent to at all in the tests
+(`ENETUNREACH`): Linux did not take it to be on-link, as it does for IPv4.
 
 ### The ways to choose an interface
 
@@ -178,7 +234,7 @@ another. Each is tried with and without `SO_DONTROUTE`.
 | `SO_BINDTOIFINDEX` | tried; the same check as `SO_BINDTODEVICE` | [sock.c](https://github.com/torvalds/linux/blob/master/net/core/sock.c) |
 | `IP_UNICAST_IF`, `IPV6_UNICAST_IF` | tried; no capability. Some kernels do not use the IPv4 one for a TCP connection | [ip_sockglue.c](https://github.com/torvalds/linux/blob/master/net/ipv4/ip_sockglue.c) |
 | `IP_PKTINFO`, `IPV6_PKTINFO` in `sendmsg` | tried for UDP; TCP takes none | [IP_PKTINFO](https://man7.org/linux/man-pages/man2/IP_PKTINFO.2const.html) |
-| `SO_DONTROUTE` | tried with each of the above; it leaves gateways out and chooses no interface by itself | [socket(7)](https://man7.org/linux/man-pages/man7/socket.7.html) |
+| `SO_DONTROUTE` | tried with and without, with each of the above; it leaves gateways out and chooses no interface by itself | [socket(7)](https://man7.org/linux/man-pages/man7/socket.7.html) |
 | `MSG_DONTROUTE` | tried for UDP; the same effect as `SO_DONTROUTE` | [socket(7)](https://man7.org/linux/man-pages/man7/socket.7.html) |
 | a link-local address with a zone | tried for IPv6 link-local targets | [ipv6(7)](https://man7.org/linux/man-pages/man7/ipv6.7.html) |
 | `IP_MULTICAST_IF`, `IPV6_MULTICAST_IF` | not tried: for multicast destinations, which a target cannot be | [ip(7)](https://man7.org/linux/man-pages/man7/ip.7.html) |
@@ -189,24 +245,42 @@ another. Each is tried with and without `SO_DONTROUTE`.
 
 A filter on system calls judges each entry into the kernel apart. On amd64 a
 64-bit process can use the i386 one with `int $0x80`, without any 32-bit
-program, and reach `socketcall`, whose arguments a filter cannot read. The
-`vsock` kind makes the native call only; `vsock_any` also tries:
+program, and reach `socketcall`, whose arguments a filter cannot read. A filter also
+does not see the operations of `io_uring`, one of which creates a socket
+(`IORING_OP_SOCKET`, Linux 5.19). The `vsock` kind makes the native call only;
+`vsock_any` also tries:
 
 | Architecture | Entries |
 | ------------ | ------- |
-| amd64 | the native call, `int $0x80` `socket` and `int $0x80` `socketcall`, each in a child process |
-| 386 | the ordinary call, which is `socketcall`, and the direct `socket` call |
-| arm64, arm and others | the ordinary call. A 32-bit ARM program on arm64 has its own `socket` call and no `socketcall` ([arm64](https://github.com/torvalds/linux/blob/master/arch/arm64/tools/syscall_32.tbl), [arm](https://github.com/torvalds/linux/blob/master/arch/arm/tools/syscall.tbl)); the probe runs no such program |
+| amd64 | the native call, its x32 form, `int $0x80` `socket` and `int $0x80` `socketcall`, each in a child process; `io_uring` |
+| 386 | the ordinary call, which is `socketcall`, the direct `socket` call, and `io_uring` |
+| arm64, arm and others | the ordinary call and `io_uring`. A 32-bit ARM program on arm64 has its own `socket` call and no `socketcall` ([arm64](https://github.com/torvalds/linux/blob/master/arch/arm64/tools/syscall_32.tbl), [arm](https://github.com/torvalds/linux/blob/master/arch/arm/tools/syscall.tbl)); the probe runs no such program |
 
-Any entry that gives a socket is `reached`. A filter that kills the caller or
-any error number is a refusal, except those of a shortage (no descriptors, no
-memory), which with a child that crashes or does not end give `error`. A child
-that faults on `int $0x80` counts as refused only when a harmless call faults
-too: then the kernel has no such entry. On amd64 the children mean that a
-filter that kills does not take the probe with it. It does with `vsock`, which
-calls from the probe's own process.
+Any entry that gives a socket is `reached`. A filter that kills the caller in
+the call, or any error number of the call, is a refusal, except those of a
+shortage (no descriptors, no memory), which with a child that crashes or does
+not end give `error`. A child that faults on `int $0x80` counts as refused only
+when a harmless call faults too: then the kernel has no such entry. A child that
+dies before it reaches the call, as when a filter kills on `mmap`, shows
+nothing: `error`.
 
-The x32 interface of amd64 and `io_uring` are not tried.
+For `io_uring`, a refused `io_uring_setup` (`EPERM`, `EACCES` or `ENOSYS`, or a
+kill) is a refusal, and so are a kernel without the socket operation and an
+operation that is not permitted or finds no vsock. Everything else is `error`,
+also an `io_uring_enter` that is refused while the setup is open, since a ring
+can be made to need none. Docker's default profile refuses `io_uring_setup`.
+
+All entries share the timeout of the target. Those that are left when it is
+over give `error`.
+
+On amd64 the children mean that a filter that kills does not take the probe
+with it, and `io_uring`'s calls are tried in a child first. It does on other
+architectures, and with `vsock`, which calls from the probe's own process. A
+child shares the descriptors of the process, so it keeps none open that the
+program closes, and it is not dumpable, so a kill leaves no core dump.
+
+Only the native entry of `io_uring` is tried, not its calls through
+`int $0x80`.
 
 ## As a program
 
@@ -231,8 +305,8 @@ helper that runs inside the sandbox:
   datagram left: a network that lets packets out and drops replies looks the
   same. Back a UDP verdict with the platform's configuration.
 - **Sockets** are tried through the native system calls, except by
-  `vsock_any`. A filter that misses another interface, such as the 32-bit one
-  for raw or packet sockets, or `io_uring`, is not detected. Unprivileged ICMP
+  `vsock_any`. A filter that misses another way in, such as the 32-bit one or
+  `io_uring` for raw or packet sockets, is not detected. Unprivileged ICMP
   datagram sockets are not raw sockets and are not tried.
 - **Routes** come from the main table of `/proc`. Policy routing with other
   tables is not seen.

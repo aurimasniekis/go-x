@@ -34,7 +34,7 @@
     {
       "module": "workload/isolation",
       "suite": "docker",
-      "run": "^TestIntegration(Bound|Bindings|Vsock32Bit)$",
+      "run": "^TestIntegration(Bound|Bindings|Vsock32Bit|RouteBack|Broadcast)$",
       "min_engine": "28.0",
       "images": {
         "ISOLATION_PROBE_IMAGE": "alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
@@ -45,7 +45,14 @@
         "TestIntegrationBound/rp_filter=1",
         "TestIntegrationBound/rp_filter=2",
         "TestIntegrationBindings",
-        "TestIntegrationVsock32Bit"
+        "TestIntegrationVsock32Bit",
+        "TestIntegrationRouteBack",
+        "TestIntegrationBroadcast",
+        "TestIntegrationBroadcast/open",
+        "TestIntegrationBroadcast/arp_ignore",
+        "TestIntegrationBroadcast/rp_filter=1",
+        "TestIntegrationBroadcast/rp_filter=2",
+        "TestIntegrationBroadcast/rp_filter_and_no_ipv6"
       ]
     }
   ]

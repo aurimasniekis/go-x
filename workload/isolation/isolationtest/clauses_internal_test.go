@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
+	"github.com/aurimasniekis/go-x/workload/isolation/probe"
 )
 
 var errSpoiled = errors.New("spoiled")
@@ -611,6 +612,24 @@ func clauses() []struct {
 				return unprobed(r, isolation.NoHost), err
 			},
 		}},
+		// Only bound_udp stands for network.no_host, unless the host routes back.
+		{RuleProbes, "the report of Validate has network.no_host enforced without a bound_udp probe", spoil{
+			validate: func(w *wrapped, ctx context.Context, p isolation.Profile) (isolation.Report, error) {
+				r, err := w.Fake.Validate(ctx, p)
+				return probedBy(r, isolation.NoHost, probe.BoundTCP), err
+			},
+		}},
+		{RuleProbes, "the report of the instance has network.no_host enforced without a bound_udp probe", spoil{
+			report: func(r isolation.Report) isolation.Report { return probedBy(r, isolation.NoHost, probe.BoundConnect) },
+		}},
+		{RuleProbes, "the report of the instance has network.no_host enforced without a bound_udp probe", spoil{
+			fixture: func(_ *wrapped, f *Fixture) { f.HostRoutesBack = true },
+			report:  func(r isolation.Report) isolation.Report { return probedBy(r, isolation.NoHost, probe.BoundTCP) },
+		}},
+		{RuleProbes, "the report of the instance has host.no_vsock enforced without a vsock_any probe", spoil{
+			fixture: func(_ *wrapped, f *Fixture) { f.HostRoutesBack = true },
+			report:  func(r isolation.Report) isolation.Report { return probedBy(r, isolation.NoVsock, probe.BoundConnect) },
+		}},
 		{RuleProbes, "the report of the instance has host.no_vsock enforced without a vsock_any probe", spoil{
 			report: func(r isolation.Report) isolation.Report { return unprobed(r, isolation.NoVsock) },
 		}},
@@ -775,6 +794,31 @@ func clauses() []struct {
 		))},
 		{RuleToken, "Prepare succeeded without a GatewayToken", needsToken(spoil{})},
 		{RuleToken, "Prepare with a GatewayToken that fails left leftover", needsToken(leftAfter(named("required")))},
+	}
+}
+
+// probedBy returns r with only a probe of the kind behind g.
+func probedBy(r isolation.Report, g isolation.Guarantee, kind probe.Kind) isolation.Report {
+	r.Findings = slices.Clone(r.Findings)
+	for i := range r.Findings {
+		if r.Findings[i].Guarantee == g {
+			r.Findings[i].Probes = []string{string(kind)}
+		}
+	}
+	return r
+}
+
+// Where the host routes back, bound_connect stands for network.no_host.
+func TestProbesWithRouteBack(t *testing.T) {
+	t.Parallel()
+
+	s := spoil{
+		fixture: func(_ *wrapped, f *Fixture) { f.HostRoutesBack = true },
+		report:  func(r isolation.Report) isolation.Report { return probedBy(r, isolation.NoHost, probe.BoundConnect) },
+	}
+	got := results(t, func(*testing.T) Fixture { return s.build() })[RuleProbes]
+	if got.Status() != Verified {
+		t.Errorf("%s", got)
 	}
 }
 

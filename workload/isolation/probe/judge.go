@@ -8,6 +8,11 @@ import (
 	"github.com/aurimasniekis/go-x/workload/isolation"
 )
 
+// allKinds lists the kinds of targets.
+func allKinds() []Kind {
+	return []Kind{TCP, UDP, DNS, Raw, Packet, Vsock, Route, Interface, BoundUDP, BoundTCP, BoundConnect, VsockAny}
+}
+
 // judge gives an observation its level.
 func judge(o *Observation, required bool, control []Observation) (isolation.Level, string) {
 	if !required && !controlled(o, control) {
@@ -89,8 +94,9 @@ func (o Output) Observations() []Observation {
 // read as enforced. [isolation.Report.Check] refuses a guarantee without a
 // finding unless the profile waives it.
 //
-// A finding that a BoundUDP, BoundTCP or VsockAny target belongs to lists the
-// kinds of all its targets in Finding.Probes.
+// A finding that a BoundUDP, BoundTCP, BoundConnect or VsockAny target belongs
+// to lists the kinds of all its targets in Finding.Probes, those that this
+// package has.
 //
 // [Run] refuses a guarantee that a target cannot show. In an Output from
 // elsewhere, such a result is never enforced, and a name that is no guarantee
@@ -120,7 +126,9 @@ func (o Output) Findings() []isolation.Finding {
 			}
 			count++
 			kind := r.Target.Kind
-			kinds = append(kinds, string(kind))
+			if slices.Contains(allKinds(), kind) {
+				kinds = append(kinds, string(kind))
+			}
 			newer = newer || r.Target.bound() || kind == VsockAny
 			l, reason := r.Level, r.Reason
 			if err := carries(r.Required, g); err != nil && l != isolation.Missing {

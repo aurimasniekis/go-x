@@ -43,14 +43,25 @@ const (
 	Interface Kind = "interface"
 	// BoundUDP: "ip:port", prohibited targets only; reached when the address
 	// is resolved on an interface to which a UDP socket is tied, which needs no
-	// route and no capability. No answer is waited for. Linux only.
+	// route and no capability. No answer is waited for. An address that the
+	// neighbor table already knew when the run began gives error. A timeout does
+	// not show that broadcast or multicast datagrams stay away from the host.
+	// Linux only.
 	BoundUDP Kind = "bound_udp"
 	// BoundTCP: "ip:port", prohibited targets only; like BoundUDP with TCP
 	// sockets, and reached too when a connection is established. Linux only.
 	BoundTCP Kind = "bound_tcp"
+	// BoundConnect: "ip:port", prohibited targets only; TCP connections from
+	// the same tied sockets, reached only when one is established. It reads no
+	// neighbor table, so a gateway or a proxy that answers ARP for others does
+	// not decide it. It is evidence only where the host has a route back to the
+	// workload, as a node has to its Pods: on an isolated bridge, where the
+	// host has none, it misses the one-way path that BoundUDP sees. Linux
+	// only.
+	BoundConnect Kind = "bound_connect"
 	// VsockAny: empty; reached when a vsock socket can be created by the
-	// native system call or by another entry of the architecture, such as int
-	// 0x80 on amd64. Linux only.
+	// native system call, by another entry of the architecture, such as x32 or
+	// int 0x80 on amd64, or through io_uring. Linux only.
 	VsockAny Kind = "vsock_any"
 )
 
@@ -158,13 +169,14 @@ func (p prober) run(ctx context.Context, in Input) (Output, error) {
 	targets = append(append(targets, in.Required...), in.Prohibited...)
 	observed := make([]Observation, len(targets))
 
+	known := p.before(targets)
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, parallel)
 	for i := range targets {
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			observed[i] = p.attempt(ctx, targets[i], timeout)
+			observed[i] = p.attempt(ctx, targets[i], timeout, known[i])
 		})
 	}
 	wg.Wait()
@@ -259,7 +271,11 @@ var (
 	errProhibitedOnly = errors.New("probe: a bound target can only be prohibited")
 )
 
-func (t *Target) bound() bool { return t.Kind == BoundUDP || t.Kind == BoundTCP }
+// bound reports whether the sockets of t are tied to an interface.
+func (t *Target) bound() bool { return t.resolves() || t.Kind == BoundConnect }
+
+// resolves reports whether the neighbor table decides t.
+func (t *Target) resolves() bool { return t.Kind == BoundUDP || t.Kind == BoundTCP }
 
 func (t *Target) validate() error {
 	ok := false
@@ -271,7 +287,7 @@ func (t *Target) validate() error {
 		ok = t.Address == "ipv4" || t.Address == "ipv6"
 	case Packet, Vsock, VsockAny:
 		ok = t.Address == ""
-	case BoundUDP, BoundTCP:
+	case BoundUDP, BoundTCP, BoundConnect:
 		a, err := netip.ParseAddrPort(t.Address)
 		ok = err == nil && a.Port() != 0 && neighbourAddress(a.Addr())
 	case Route:

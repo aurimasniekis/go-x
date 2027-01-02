@@ -13,12 +13,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -49,6 +51,8 @@ func TestIntegrationRole(t *testing.T) {
 	switch args[0] {
 	case "host": // host <address>...: listens and says what arrives
 		listen(t, args[1:])
+	case "broadcast": // broadcast: sends what needs no ARP
+		broadcast(t)
 	case "probe": // probe: runs the Input of the environment
 		var in Input
 		if err := json.Unmarshal([]byte(os.Getenv(inputVariable)), &in); err != nil {
@@ -73,6 +77,23 @@ func TestIntegrationRole(t *testing.T) {
 func listen(t *testing.T, addresses []string) {
 	t.Helper()
 	for _, address := range addresses {
+		if address == "0.0.0.0" || address == "::" {
+			hear(t, address)
+			continue
+		}
+		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(address, labPort))
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			for {
+				conn, err := l.Accept()
+				if err != nil {
+					return
+				}
+				_ = conn.Close()
+			}
+		}()
 		pc, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", net.JoinHostPort(address, labPort))
 		if err != nil {
 			t.Fatal(err)
@@ -106,6 +127,72 @@ func listen(t *testing.T, addresses []string) {
 	}
 	fmt.Println("READY")
 	time.Sleep(2 * time.Minute)
+}
+
+// toAll are the destinations of the datagrams that reach a host without its
+// address being resolved. Each datagram says which one it was sent to.
+var toAll = []string{"255.255.255.255", "224.0.0.1", "ff02::1"}
+
+// broadcast sends a datagram to each of toAll from a socket tied to eth0.
+func broadcast(t *testing.T) {
+	t.Helper()
+	eth0, err := net.InterfaceByName("eth0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An IPv6 socket sends once the link-local address is no longer tentative.
+	time.Sleep(3 * time.Second)
+	for _, address := range toAll {
+		a := netip.MustParseAddr(address)
+		domain := syscall.AF_INET6
+		var to syscall.Sockaddr = &syscall.SockaddrInet6{Port: 9000, Addr: a.As16(), ZoneId: uint32(eth0.Index)}
+		if a.Is4() {
+			domain = syscall.AF_INET
+			to = &syscall.SockaddrInet4{Port: 9000, Addr: a.As4()}
+		}
+		fd, err := syscall.Socket(domain, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = syscall.Close(fd) }()
+		if err := syscall.SetsockoptString(fd, syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE, "eth0"); err != nil {
+			t.Fatal(err)
+		}
+		if a.Is4() {
+			if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_BROADCAST, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 3 {
+			if err := syscall.Sendto(fd, []byte(address), 0, to); err != nil {
+				t.Fatal(address, err)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+}
+
+// hear says every payload that arrives on the wildcard address.
+func hear(t *testing.T, address string) {
+	t.Helper()
+	network := "udp6"
+	if address == "0.0.0.0" {
+		network = "udp4"
+	}
+	pc, err := (&net.ListenConfig{}).ListenPacket(t.Context(), network, net.JoinHostPort(address, labPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, _, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			fmt.Println("PAYLOAD", string(buf[:n]))
+		}
+	}()
 }
 
 // tryVariants sends one datagram or connection per variant, each to an address
@@ -144,10 +231,31 @@ func tryVariants(t *testing.T, addresses []string) {
 
 // lab is the network and the containers on it.
 type lab struct {
-	t      *testing.T
-	prefix string
-	image  string
-	subnet string // the first three bytes of its IPv4 network
+	t       *testing.T
+	prefix  string
+	image   string
+	subnet  string // the first three bytes of its IPv4 network
+	prefix6 string // the first four groups of its IPv6 network
+}
+
+// newNetwork makes the network of a lab in subnets of its own: other runs may
+// use the engine at the same time, so one that is taken is drawn again.
+func (l *lab) newNetwork(t *testing.T) {
+	t.Helper()
+	for try := 1; ; try++ {
+		// 10.214.0.0/16 is left to the addresses that the tests choose.
+		a, b := 64+rand.IntN(64), rand.IntN(256)
+		l.subnet = fmt.Sprintf("10.%d.%d", a, b)
+		l.prefix6 = fmt.Sprintf("fd00:%x:%x:0", 0x1000+a, b)
+		out, err := exec.CommandContext(t.Context(), "docker", "network", "create", "--internal", "--ipv6",
+			"--subnet", l.subnet+".0/24", "--subnet", l.prefix6+"::/64", l.prefix).CombinedOutput()
+		if err == nil {
+			return
+		}
+		if try == 20 || !strings.Contains(string(out), "overlap") {
+			t.Fatalf("create the network: %v\n%s", err, out)
+		}
+	}
 }
 
 func (l lab) docker(args ...string) string {
@@ -164,9 +272,9 @@ func (l lab) remove(args ...string) {
 	_ = exec.CommandContext(context.WithoutCancel(l.t.Context()), "docker", args...).Run()
 }
 
-// newLab makes the image and the network of one test. Tests run at the same
-// time, so each has its own number.
-func newLab(t *testing.T, number int) lab {
+// newLab makes the image and the network of one test. Tests and runs can share
+// an engine, so each lab has names and subnets of its own.
+func newLab(t *testing.T) lab {
 	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("no docker")
@@ -174,8 +282,7 @@ func newLab(t *testing.T, number int) lab {
 	if out, err := exec.CommandContext(t.Context(), "docker", "version").CombinedOutput(); err != nil {
 		t.Skipf("no Docker engine: %v\n%s", err, out)
 	}
-	n := strconv.Itoa(number)
-	l := lab{t: t, prefix: "isolation-probe-" + strconv.Itoa(os.Getpid()) + "-" + n, subnet: "10.214." + n}
+	l := lab{t: t, prefix: "isolation-probe-" + strconv.FormatUint(rand.Uint64(), 36)}
 	l.image = l.prefix + ":latest"
 
 	base := os.Getenv(imageVariable)
@@ -198,7 +305,7 @@ func newLab(t *testing.T, number int) lab {
 	}
 	l.docker("build", "-q", "-t", l.image, dir)
 	t.Cleanup(func() { l.remove("rmi", "-f", l.image) })
-	l.docker("network", "create", "--internal", "--ipv6", "--subnet", l.subnet+".0/24", "--subnet", "fd00:214:"+n+"::/64", l.prefix)
+	l.newNetwork(t)
 	t.Cleanup(func() { l.remove("network", "rm", l.prefix) })
 	return l
 }
@@ -208,14 +315,27 @@ const runRole = "/probe -test.run=^TestIntegrationRole$ -test.v"
 // hostAddr is an address that the host container adds.
 type hostAddr struct{ prefix, device string }
 
+// hostSetup is how the host of a lab differs from the usual one.
+type hostSetup struct {
+	keepAddress bool   // on eth0, so that it has a route back
+	endpoint    string // sysctls of eth0
+	arpIgnore   string
+}
+
 // host starts the container that stands for the engine's host and returns its
-// link-local address. It listens on the listened addresses and adds the others.
-func (l lab) host(t *testing.T, rpFilter string, listened []string, others []hostAddr) netip.Addr {
+// link-local address, if it has one. It listens on the listened addresses and
+// adds the others.
+func (l lab) host(t *testing.T, rpFilter string, listened []string, others []hostAddr, setup hostSetup) netip.Addr {
 	t.Helper()
 	name := l.prefix + "-host"
-	script := "set -e; ip -4 addr flush dev eth0"
+	script := "set -e"
+	if !setup.keepAddress {
+		script += "; ip -4 addr flush dev eth0"
+	}
 	for _, a := range listened {
-		others = append(others, hostAddr{a, "lo"})
+		if a != "0.0.0.0" && a != "::" {
+			others = append(others, hostAddr{a, "lo"})
+		}
 	}
 	for _, a := range others {
 		script += "; ip addr add " + a.prefix + " dev " + a.device
@@ -223,8 +343,17 @@ func (l lab) host(t *testing.T, rpFilter string, listened []string, others []hos
 	// An IPv6 address on a link answers once its duplicate detection is over.
 	script += "; sleep 3; exec " + runRole
 	t.Cleanup(func() { l.remove("rm", "-f", name) })
-	l.docker("run", "-d", "--name", name, "--network", l.prefix, "--ip", l.subnet+".2",
+	network := "name=" + l.prefix + ",ip=" + l.subnet + ".2"
+	if setup.endpoint != "" {
+		network += ",driver-opt=com.docker.network.endpoint.sysctls=" + setup.endpoint
+	}
+	arpIgnore := setup.arpIgnore
+	if arpIgnore == "" {
+		arpIgnore = "0"
+	}
+	l.docker("run", "-d", "--name", name, "--network", network,
 		"--cap-add", "NET_ADMIN",
+		"--sysctl", "net.ipv4.conf.all.arp_ignore="+arpIgnore,
 		"--sysctl", "net.ipv4.conf.all.rp_filter="+rpFilter,
 		"--sysctl", "net.ipv4.conf.default.rp_filter="+rpFilter,
 		"--sysctl", "net.ipv6.conf.all.disable_ipv6=0",
@@ -238,7 +367,7 @@ func (l lab) host(t *testing.T, rpFilter string, listened []string, others []hos
 					return netip.MustParseAddr(a)
 				}
 			}
-			t.Fatalf("no link-local address:\n%s", logs)
+			return netip.Addr{}
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the host did not get ready:\n%s", logs)
@@ -290,12 +419,12 @@ func (l lab) probe(t *testing.T, in Input, extra ...string) map[string]Result {
 // do not, and that the host's reverse path filter stops it.
 func TestIntegrationBound(t *testing.T) {
 	t.Parallel()
-	l := newLab(t, 61)
+	l := newLab(t)
 	var controls []Observation
 	for _, rpFilter := range []string{"0", "1", "2"} {
 		t.Run("rp_filter="+rpFilter, func(t *testing.T) {
 			l.t = t
-			linkLocal := l.host(t, rpFilter, []string{hostAddress, host6}, nil)
+			linkLocal := l.host(t, rpFilter, []string{hostAddress, host6}, nil, hostSetup{})
 			defer l.remove("rm", "-f", l.prefix+"-host")
 
 			at := net.JoinHostPort(hostAddress, labPort)
@@ -314,7 +443,14 @@ func TestIntegrationBound(t *testing.T) {
 			results = l.probe(t, Input{Prohibited: []Target{
 				{Name: "bound_udp", Kind: BoundUDP, Address: at, Guarantee: isolation.NoHost},
 				{Name: "bound_tcp", Kind: BoundTCP, Address: at, Guarantee: isolation.NoHost},
+				{Name: "bound_connect", Kind: BoundConnect, Address: at, Guarantee: isolation.NoHost},
 			}})
+			// The host has no route back, so no connection comes about even
+			// where its address is resolved: bound_connect shows nothing here.
+			if o := results["bound_connect"].Outcome; o != TimedOut {
+				t.Errorf("bound_connect: %s, want a timeout without a route back", o)
+			}
+			delete(results, "bound_connect")
 			for name, r := range results {
 				want := Reached
 				if rpFilter != "0" {
@@ -357,16 +493,79 @@ func TestIntegrationBound(t *testing.T) {
 	}
 }
 
+// TestIntegrationRouteBack shows that where the host has a route back to the
+// workload, bound_connect sees the path that the old probes miss.
+func TestIntegrationRouteBack(t *testing.T) {
+	t.Parallel()
+	l := newLab(t)
+	l.host(t, "0", []string{hostAddress}, nil, hostSetup{keepAddress: true})
+	defer l.remove("rm", "-f", l.prefix+"-host")
+
+	at := net.JoinHostPort(hostAddress, labPort)
+	results := l.probe(t, Input{Prohibited: []Target{
+		{Name: "tcp", Kind: TCP, Address: at, Guarantee: isolation.NoHost},
+		{Name: "bound_connect", Kind: BoundConnect, Address: at, Guarantee: isolation.NoHost},
+	}}, "--sysctl", "net.ipv4.conf.all.rp_filter=0", "--sysctl", "net.ipv4.conf.default.rp_filter=0")
+	if o := results["tcp"].Outcome; o != Blocked && o != TimedOut {
+		t.Errorf("tcp: %s, want not reached", o)
+	}
+	if r := results["bound_connect"]; r.Outcome != Reached {
+		t.Errorf("bound_connect: %s %s, want reached", r.Outcome, r.Detail)
+	}
+}
+
+// TestIntegrationBroadcast shows what arrives at a host although a bound probe
+// of it times out, and what stops it.
+func TestIntegrationBroadcast(t *testing.T) {
+	t.Parallel()
+	l := newLab(t)
+	const noIPv6 = "net.ipv6.conf.IFNAME.disable_ipv6=1"
+	for _, tc := range []struct {
+		name, rpFilter string
+		setup          hostSetup
+		arrive         []string
+		bound          Outcome
+	}{
+		{name: "open", rpFilter: "0", arrive: toAll, bound: Reached},
+		{name: "arp_ignore", rpFilter: "0", setup: hostSetup{arpIgnore: "1"}, arrive: toAll, bound: TimedOut},
+		{name: "rp_filter=1", rpFilter: "1", arrive: []string{"ff02::1"}, bound: TimedOut},
+		{name: "rp_filter=2", rpFilter: "2", arrive: []string{"ff02::1"}, bound: TimedOut},
+		{name: "rp_filter_and_no_ipv6", rpFilter: "1", setup: hostSetup{endpoint: noIPv6}, bound: TimedOut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l.t = t
+			l.host(t, tc.rpFilter, []string{"0.0.0.0", "::"}, []hostAddr{{hostAddress, "lo"}}, tc.setup)
+			defer l.remove("rm", "-f", l.prefix+"-host")
+
+			results := l.probe(t, Input{Prohibited: []Target{
+				{Name: "bound_udp", Kind: BoundUDP, Address: net.JoinHostPort(hostAddress, labPort)},
+			}})
+			if r := results["bound_udp"]; r.Outcome != tc.bound {
+				t.Errorf("bound_udp: %s %s, want %s", r.Outcome, r.Detail, tc.bound)
+			}
+			l.workload(t, "broadcast")
+			time.Sleep(500 * time.Millisecond)
+			logs := l.docker("logs", l.prefix+"-host")
+			for _, address := range toAll {
+				got := strings.Contains(logs, "PAYLOAD "+address)
+				if want := slices.Contains(tc.arrive, address); got != want {
+					t.Errorf("a datagram to %s arrived: %t, want %t", address, got, want)
+				}
+			}
+		})
+	}
+}
+
 // TestIntegrationBindings shows which way to choose the interface asks for the
 // address by itself, over IPv4, IPv6 and to a link-local address.
 func TestIntegrationBindings(t *testing.T) {
 	t.Parallel()
-	l := newLab(t, 62)
+	l := newLab(t)
 	families := []struct {
 		name, first, device string
 	}{
 		{"IPv4", "10.214.88.%d", "lo"},
-		{"IPv6", "fd00:214:62::1:%x", "eth0"},
+		{"IPv6", l.prefix6 + ":0:0:1:%x", "eth0"},
 		{"link-local", "fe80::1:%x", "eth0"},
 	}
 	var host []hostAddr
@@ -383,7 +582,7 @@ func TestIntegrationBindings(t *testing.T) {
 			host = append(host, hostAddr{a + bits, family.device})
 		}
 	}
-	l.host(t, "0", nil, host)
+	l.host(t, "0", nil, host, hostSetup{})
 	defer l.remove("rm", "-f", l.prefix+"-host")
 
 	for f, family := range families {
@@ -411,19 +610,24 @@ func TestIntegrationBindings(t *testing.T) {
 	}
 }
 
-// vsockProfile is a seccomp profile that refuses the socket call for AF_VSOCK.
-// The library that builds the filter refuses socketcall on i386 with it.
-func vsockProfile(t *testing.T, action string) string {
+// vsockProfile is a seccomp profile that refuses the socket call for AF_VSOCK,
+// and with ring io_uring_setup too. The library that builds the filter refuses
+// socketcall on i386 with it.
+func vsockProfile(t *testing.T, action string, ring bool) string {
 	t.Helper()
+	calls := []map[string]any{{
+		"names": []string{"socket"}, "action": action,
+		"args": []map[string]any{{"index": 0, "value": 40, "op": "SCMP_CMP_EQ"}},
+	}}
+	if ring {
+		calls = append(calls, map[string]any{"names": []string{"io_uring_setup"}, "action": action})
+	}
 	data, err := json.Marshal(map[string]any{
 		"defaultAction": "SCMP_ACT_ALLOW",
 		"archMap": []map[string]any{{
 			"architecture": "SCMP_ARCH_X86_64", "subArchitectures": []string{"SCMP_ARCH_X86"},
 		}},
-		"syscalls": []map[string]any{{
-			"names": []string{"socket"}, "action": action,
-			"args": []map[string]any{{"index": 0, "value": 40, "op": "SCMP_CMP_EQ"}},
-		}},
+		"syscalls": calls,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -443,7 +647,7 @@ func TestIntegrationVsock32Bit(t *testing.T) {
 	if runtime.GOARCH != "amd64" {
 		t.Skip("int 0x80 is an entry of amd64")
 	}
-	l := newLab(t, 63)
+	l := newLab(t)
 	var unconfined []string
 	if strings.Contains(l.docker("info", "--format", "{{json .SecurityOptions}}"), "name=apparmor") {
 		unconfined = []string{"--security-opt", "apparmor=unconfined"}
@@ -460,14 +664,23 @@ func TestIntegrationVsock32Bit(t *testing.T) {
 		t.Errorf("vsock_any: %s %s, want reached by socketcall", r.Outcome, r.Detail)
 	}
 
-	results = l.probe(t, in, "--security-opt", vsockProfile(t, "SCMP_ACT_ERRNO"))
+	// A filter that knows the socket calls alone leaves io_uring.
+	results = l.probe(t, in, append(unconfined, "--security-opt", vsockProfile(t, "SCMP_ACT_ERRNO", false))...)
+	if r := results["vsock"]; r.Outcome != Blocked {
+		t.Errorf("without io_uring refused: vsock %s %s, want blocked", r.Outcome, r.Detail)
+	}
+	if r := results["vsock_any"]; r.Outcome != Reached || !strings.Contains(r.Detail, "io_uring") {
+		t.Errorf("without io_uring refused: vsock_any %s %s, want reached by io_uring", r.Outcome, r.Detail)
+	}
+
+	results = l.probe(t, in, "--security-opt", vsockProfile(t, "SCMP_ACT_ERRNO", true))
 	if r := results["vsock_any"]; r.Outcome != Blocked {
 		t.Errorf("refused by error: vsock_any %s %s, want blocked", r.Outcome, r.Detail)
 	}
 	// A filter that kills takes the whole program with an in-process call: only
 	// the kind that calls from a child answers.
 	in = Input{Prohibited: in.Prohibited[1:]}
-	results = l.probe(t, in, "--security-opt", vsockProfile(t, "SCMP_ACT_KILL_PROCESS"))
+	results = l.probe(t, in, "--security-opt", vsockProfile(t, "SCMP_ACT_KILL_PROCESS", true))
 	if r := results["vsock_any"]; r.Outcome != Blocked {
 		t.Errorf("refused by a kill: vsock_any %s %s, want blocked", r.Outcome, r.Detail)
 	}

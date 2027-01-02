@@ -211,7 +211,7 @@ func (tc boundCase) run(t *testing.T) {
 			return f, nil
 		},
 	}
-	o := p.attempt(t.Context(), Target{Name: "x", Kind: tc.kind, Address: tc.address}, 30*time.Millisecond)
+	o := p.attempt(t.Context(), Target{Name: "x", Kind: tc.kind, Address: tc.address}, 30*time.Millisecond, prior{})
 	if o.Outcome != tc.want || !strings.Contains(o.Detail, tc.detail) {
 		t.Errorf("%s %q, want %s with %q", o.Outcome, o.Detail, tc.want, tc.detail)
 	}
@@ -238,7 +238,7 @@ func TestBoundCanceled(t *testing.T) {
 		open: func(bool, link, variant, netip.AddrPort) (boundSocket, error) { return &fakeBound{}, nil },
 	}
 	var o Observation
-	p.bound(ctx, Target{Kind: BoundUDP, Address: "192.0.2.1:53"}, time.Minute, &o)
+	p.bound(ctx, Target{Kind: BoundUDP, Address: "192.0.2.1:53"}, time.Minute, prior{}, &o)
 	if o.Outcome != Failed || !strings.Contains(o.Detail, "canceled") {
 		t.Errorf("%s %q", o.Outcome, o.Detail)
 	}
@@ -353,7 +353,7 @@ func TestVsockAnyJudgement(t *testing.T) {
 	t.Parallel()
 
 	gives := func(err error) vsockEntry {
-		return vsockEntry{name: "entry", try: func(time.Duration) error { return err }}
+		return vsockEntry{name: "entry", try: func(context.Context) error { return err }}
 	}
 	errno := func(e syscall.Errno) vsockEntry { return gives(os.NewSyscallError("socket", e)) }
 	for name, tc := range map[string]struct {
@@ -369,19 +369,21 @@ func TestVsockAnyJudgement(t *testing.T) {
 		"a crash":        {[]vsockEntry{errno(syscall.EPERM), gives(errors.New("crash"))}, Failed},
 		"no descriptors": {[]vsockEntry{errno(syscall.EMFILE)}, Failed},
 		"no memory":      {[]vsockEntry{errno(syscall.ENOMEM)}, Failed},
+		"try again":      {[]vsockEntry{errno(syscall.EAGAIN)}, Failed},
+		"no operation":   {[]vsockEntry{gives(errNoOperation)}, Blocked},
 	} {
 		p := prober{entries: tc.entries}
-		o := p.attempt(t.Context(), Target{Name: "x", Kind: VsockAny}, time.Second)
+		o := p.attempt(t.Context(), Target{Name: "x", Kind: VsockAny}, time.Second, prior{})
 		if o.Outcome != tc.want || o.Detail == "" {
 			t.Errorf("%s: %s %q, want %s", name, o.Outcome, o.Detail, tc.want)
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	p := prober{entries: []vsockEntry{{name: "x", try: func(time.Duration) error {
+	p := prober{entries: []vsockEntry{{name: "x", try: func(context.Context) error {
 		cancel()
 		return nil
 	}}}}
-	if o := p.attempt(ctx, Target{Name: "x", Kind: VsockAny}, time.Second); o.Outcome != Failed {
+	if o := p.attempt(ctx, Target{Name: "x", Kind: VsockAny}, time.Second, prior{}); o.Outcome != Failed {
 		t.Errorf("canceled: %s", o.Outcome)
 	}
 }

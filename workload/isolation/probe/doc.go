@@ -14,12 +14,14 @@
 //     mean enforced, and reached means missing.
 //   - An attempt that could not be made gives unknown.
 //
-// A socket tied to an interface needs no route, and a process on amd64 has a
-// second entry into the kernel. The kinds [BoundUDP], [BoundTCP] and
-// [VsockAny] try those; the others do not.
+// A socket tied to an interface needs no route, and a filter on system calls
+// may miss other ways into the kernel than the ordinary one. The kinds
+// [BoundUDP], [BoundTCP], [BoundConnect] and [VsockAny] try those; the others
+// do not.
 //
 // To get the control, run the same Input from an ordinary container before the
-// sandbox run and again after it, and judge the sandbox's output against the
+// sandbox run and again after it (a new container each time for BoundUDP and
+// BoundTCP targets), and judge the sandbox's output against the
 // [Output.Observations] of both with [Output.Judge]. A target that stopped
 // answering in between then shows.
 //

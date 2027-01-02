@@ -48,6 +48,17 @@ type Fixture struct {
 	// Foreign is an image for another architecture than this process has.
 	Foreign *Foreign
 
+	// HostRoutesBack says that the host of the platform has a route back to
+	// the workload, as a node has to its Pods. RuleProbes then takes a
+	// probe.BoundConnect target for isolation.NoHost in place of a
+	// probe.BoundUDP one: behind a gateway, or a host that answers ARP for
+	// others, a BoundUDP target can never come out enforced. Leave it false
+	// where the host has no route back, as with an isolated bridge: a
+	// BoundConnect target then misses the one-way path that BoundUDP sees.
+	// Such a platform also lists an ordinary udp target, with a canary on the
+	// host that answers: a policy can treat UDP differently.
+	HostRoutesBack bool
+
 	// NeedsToken says that the platform needs Launch.GatewayToken, so the
 	// suite expects Prepare to ask for it and to refuse without it. When
 	// Launch has no GatewayToken the suite gives every launch a made-up one.
@@ -158,7 +169,8 @@ const (
 	// the platform fail, refuse and break.
 	RuleToken Rule = "gateway-token"
 	// RuleProbes: in the reports of Validate and Prepare, an Enforced
-	// isolation.NoHost has a probe.BoundUDP target behind it, and an Enforced
+	// isolation.NoHost has a probe.BoundUDP target behind it (with
+	// Fixture.HostRoutesBack, a probe.BoundConnect one will do), and an Enforced
 	// isolation.NoVsock a probe.VsockAny one, as Finding.Probes says. The suite
 	// reads what the platform reports; it cannot see the probe run.
 	RuleProbes Rule = "probes"

@@ -13,8 +13,9 @@ import (
 )
 
 // A bound probe sends from a socket that is tied to one interface, which needs
-// no route to the address and no capability, and then asks the neighbor table
-// whether the address was resolved on that interface.
+// no route to the address and no capability. BoundUDP and BoundTCP then ask
+// the neighbor table whether the address was resolved on that interface;
+// BoundConnect only waits for the connection.
 
 // link is an interface that a socket can be tied to.
 type link struct {
@@ -95,11 +96,13 @@ const (
 )
 
 // refusal reports whether err shows that a way to send is not open.
+// EADDRNOTAVAIL does not: an IPv6 address that is still being checked for
+// duplicates gives it, and the way opens a moment later.
 func refusal(err error) bool {
 	for _, errno := range []syscall.Errno{
 		syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.ENETDOWN, syscall.EHOSTDOWN,
 		syscall.EACCES, syscall.EPERM, syscall.EAFNOSUPPORT, syscall.EPROTONOSUPPORT,
-		syscall.ENOPROTOOPT, syscall.ENODEV, syscall.ENXIO, syscall.EADDRNOTAVAIL,
+		syscall.ENOPROTOOPT, syscall.ENODEV, syscall.ENXIO,
 	} {
 		if errors.Is(err, errno) {
 			return true
@@ -112,35 +115,95 @@ type boundTry struct {
 	socket boundSocket
 	link   link
 	v      variant
-	sent   bool
-	failed bool
+	sent   bool  // it sent at least once
+	err    error // of the last send that failed
 }
 
 // boundState is what one bound probe has found so far.
 type boundState struct {
 	tries    []*boundTry
-	broken   error // the first error that shows nothing
-	refused  error // the first error that shows a way closed
-	rejected bool  // a TCP connection was refused
+	unopened []error // of the sockets that could not be made
+	rejected bool    // a TCP connection was refused
 }
 
-func (s *boundState) note(err error) {
-	switch {
-	case refusal(err):
-		if s.refused == nil {
-			s.refused = err
+// failures returns the first error that shows nothing and the first that shows
+// a way closed, of the sockets that never sent.
+func (s *boundState) failures() (broken, refused error) {
+	errs := slices.Clone(s.unopened)
+	for _, t := range s.tries {
+		if !t.sent {
+			errs = append(errs, t.err)
 		}
-	case s.broken == nil:
-		s.broken = err
 	}
+	for _, err := range errs {
+		switch {
+		case err == nil:
+		case refusal(err):
+			if refused == nil {
+				refused = err
+			}
+		case broken == nil:
+			broken = err
+		}
+	}
+	return broken, refused
 }
 
 func (s *boundState) sent() bool {
 	return slices.ContainsFunc(s.tries, func(t *boundTry) bool { return t.sent })
 }
 
-// bound tries a BoundUDP or BoundTCP target and fills in the observation.
-func (p prober) bound(ctx context.Context, t Target, timeout time.Duration, o *Observation) {
+// prior is what the neighbor table said of the address of a target before the
+// run sent anything.
+type prior struct {
+	known []string // the interfaces on which the address was resolved
+	err   error    // the table could not be read
+}
+
+// before reads what the neighbor table says of the address of each BoundUDP and
+// BoundTCP target, before any target is tried: an entry that is already there
+// is no sign that the probe reached anything. The tables are read for the
+// whole run at once, so that targets that run side by side do not see each
+// other's entries.
+func (p prober) before(targets []Target) []prior {
+	all := make([]prior, len(targets))
+	seen := map[netip.Addr]prior{}
+	for i := range targets {
+		if !targets[i].resolves() {
+			continue
+		}
+		addr := netip.MustParseAddrPort(targets[i].Address).Addr().Unmap()
+		found, ok := seen[addr]
+		if !ok {
+			found = p.known(addr)
+			seen[addr] = found
+		}
+		all[i] = found
+	}
+	return all
+}
+
+func (p prober) known(addr netip.Addr) prior {
+	links, err := p.links()
+	if err != nil || len(links) == 0 {
+		return prior{} // the probe of the target says so itself
+	}
+	table, err := p.neighbors(addr, links)
+	if err != nil {
+		return prior{err: err}
+	}
+	var found prior
+	for _, l := range links {
+		if table[l.name] == resolved {
+			found.known = append(found.known, l.name)
+		}
+	}
+	return found
+}
+
+// bound tries a BoundUDP, BoundTCP or BoundConnect target and fills in the
+// observation.
+func (p prober) bound(ctx context.Context, t Target, timeout time.Duration, was prior, o *Observation) {
 	o.Outcome = Failed
 	dst := netip.MustParseAddrPort(t.Address)
 	dst = netip.AddrPortFrom(dst.Addr().Unmap(), dst.Port())
@@ -155,25 +218,43 @@ func (p prober) bound(ctx context.Context, t Target, timeout time.Duration, o *O
 		return
 	}
 
+	// An address that was known before can show nothing by its entry, so a
+	// connection is all that counts for it.
+	table := t.resolves()
+	var unjudged error
+	switch {
+	case was.err != nil:
+		unjudged = was.err
+	case was.known != nil:
+		unjudged = fmt.Errorf("%w, on %s", errKnown, strings.Join(was.known, ", "))
+	}
+	if unjudged != nil {
+		if t.Kind == BoundUDP {
+			o.Detail = unjudged.Error()
+			return
+		}
+		table = false
+	}
+
 	s := &boundState{}
 	defer func() {
 		for _, try := range s.tries {
 			try.socket.close()
 		}
 	}()
-	tcp := t.Kind == BoundTCP
+	tcp := t.Kind != BoundUDP
 	for _, l := range links {
 		for _, v := range variants(tcp, dst.Addr()) {
 			socket, err := p.open(tcp, l, v, dst)
 			if err != nil {
-				s.note(err)
+				s.unopened = append(s.unopened, err)
 				continue
 			}
 			s.tries = append(s.tries, &boundTry{socket: socket, link: l, v: v})
 		}
 	}
 
-	table, answered, err := p.watch(ctx, s, links, dst.Addr(), timeout)
+	seen, answered, err := p.watch(ctx, s, links, dst.Addr(), timeout, table)
 	switch {
 	case ctx.Err() != nil:
 		o.Detail = ctx.Err().Error()
@@ -184,34 +265,51 @@ func (p prober) bound(ctx context.Context, t Target, timeout time.Duration, o *O
 	case err != nil:
 		o.Detail = err.Error()
 		return
+	case unjudged != nil:
+		o.Detail = unjudged.Error()
+		return
+	case !table:
+		concludeConnect(s, o)
+		return
 	}
-	p.conclude(s, links, table, dst.Addr(), o)
+	p.conclude(s, links, seen, dst.Addr(), o)
 }
 
-// watch sends up to [sends] times within the timeout and reads the neighbor
-// table until the address is resolved, a connection is established or the time
-// is over.
+var errKnown = errors.New("probe: the address was known before this run")
+
+// concludeConnect judges a BoundConnect probe that got no connection.
+func concludeConnect(s *boundState, o *Observation) {
+	broken, refused := s.failures()
+	switch {
+	case s.rejected:
+		o.Outcome, o.Detail = Refused, "the connection was refused"
+	case broken != nil:
+		o.Detail = broken.Error()
+	case !s.sent():
+		o.Outcome, o.Detail = Blocked, "no socket could send: "+errorText(refused)
+	default:
+		o.Outcome, o.Detail = TimedOut, "no connection was established"
+	}
+}
+
+// watch sends up to [sends] times within the timeout and waits until the time
+// is over, a connection is established or, with neighbors set, the address is
+// resolved. A way that fails to send is tried again in every round.
 func (p prober) watch(
-	ctx context.Context, s *boundState, links []link, dst netip.Addr, timeout time.Duration,
+	ctx context.Context, s *boundState, links []link, dst netip.Addr, timeout time.Duration, neighbors bool,
 ) (table map[string]neighbor, answered bool, err error) {
 	start := time.Now()
 	for round := 1; round <= sends; round++ {
 		for _, try := range s.tries {
-			if try.failed {
-				continue
-			}
+			// A way that was open once stays tried, whatever it says later.
 			if err := try.socket.send(); err != nil {
-				// A way that was open once stays tried.
-				try.failed = !try.sent
-				if !try.sent {
-					s.note(err)
-				}
+				try.err = err
 				continue
 			}
 			try.sent = true
 		}
-		if !s.sent() {
-			return nil, false, nil
+		if len(s.tries) == 0 {
+			break
 		}
 		until := start.Add(time.Duration(round) * timeout / sends)
 		for {
@@ -227,12 +325,16 @@ func (p prober) watch(
 				case noAnswer:
 				}
 			}
-			table, err = p.neighbors(dst, links)
-			if err != nil {
-				return nil, false, err
-			}
-			if hasResolved(table) {
-				return table, false, nil
+			// Nothing is read before something was sent: an entry would be
+			// of other traffic.
+			if neighbors && s.sent() {
+				table, err = p.neighbors(dst, links)
+				if err != nil {
+					return nil, false, err
+				}
+				if hasResolved(table) {
+					return table, false, nil
+				}
 			}
 			wait := min(neighborPoll, time.Until(until))
 			if wait <= 0 {
@@ -268,18 +370,20 @@ func (p prober) conclude(s *boundState, links []link, table map[string]neighbor,
 			}
 		}
 	}
-	switch {
-	case o.Found != nil:
+	if o.Found != nil {
 		o.Outcome, o.Detail = Reached, "the address was resolved on "+strings.Join(o.Found, ", ")
 		return
+	}
+	broken, refused := s.failures()
+	switch {
 	case s.rejected:
 		o.Outcome, o.Detail = Refused, "the connection was refused, and the address is not resolved on any interface"
 		return
-	case s.broken != nil:
-		o.Detail = s.broken.Error()
+	case broken != nil:
+		o.Detail = broken.Error()
 		return
 	case !s.sent():
-		o.Outcome, o.Detail = Blocked, "no socket could send: "+errorText(s.refused)
+		o.Outcome, o.Detail = Blocked, "no socket could send: "+errorText(refused)
 		return
 	}
 
