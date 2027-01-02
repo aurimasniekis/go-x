@@ -361,6 +361,11 @@ func TestRunClusterEnvironment(t *testing.T) {
 	if !h.ran("create configmap") || !h.ran("-timeout=15m") {
 		t.Errorf("calls = %q", h.calls)
 	}
+	for _, name := range []string{"coredns", "calico-kube-controllers"} {
+		if !h.ran("patch deployment " + name + " --type=merge") {
+			t.Errorf("%s is not kept off the control plane: %q", name, h.calls)
+		}
+	}
 }
 
 // TestRunClusterDiagnostics checks that a failure prints the events of the
