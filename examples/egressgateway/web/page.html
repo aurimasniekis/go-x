@@ -93,8 +93,10 @@
 <button>Explain</button>
 </form>
 {{with .Explanation}}
-<p>Answer: <strong>{{if .Verdict.Allow}}allowed{{else}}refused{{end}}</strong> {{.Verdict.Code}} {{.Verdict.Reason}}</p>
-{{with .Tunnel}}<p>No tunnel: {{.}}</p>{{end}}
+{{if eq $.Question.Action "dns.resolve"}}<p>Answer: <strong>{{if .Resolution.Allow}}answered{{else}}not answered{{end}}</strong></p>
+{{else}}<p>Answer: <strong>{{if .Verdict.Allow}}allowed{{else}}refused{{end}}</strong> {{.Verdict.Code}} {{.Verdict.Reason}}</p>{{end}}
+{{with .Conflict}}<p class="problem">Conflict: {{.}}.</p>{{end}}
+{{with .Blocker}}<p>Blocked by: {{.}}.</p>{{end}}
 {{with .Rules}}
 <table>
 <tr><th>Asked as</th><th>Layer</th><th>Policy</th><th>Rule</th><th>State</th><th>Effect</th><th>Error</th></tr>

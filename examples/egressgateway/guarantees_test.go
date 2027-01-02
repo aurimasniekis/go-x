@@ -1,18 +1,12 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"database/sql"
-	"encoding/base64"
-	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -74,7 +68,7 @@ func TestStreamEndsWhenTheRulesCannotBeConfirmed(t *testing.T) {
 // The intervals the README states.
 func TestDefaultTimes(t *testing.T) {
 	t.Parallel()
-	want := timing{accessAge: 30 * time.Second, emergencyAge: 15 * time.Second, drain: 5 * time.Second}
+	want := timing{accessAge: 30 * time.Second, emergencyAge: 15 * time.Second, drain: 5 * time.Second, pages: 5 * time.Second}
 	if got := (timing{}).withDefaults(); got != want {
 		t.Errorf("defaults: %+v", got)
 	}
@@ -270,7 +264,8 @@ func TestExplainSaysWhatTheGatewayDoes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return e.Verdict.Allow
+		// A lookup is answered in Resolution.
+		return e.Verdict.Allow || e.Resolution.Allow
 	}
 	if !allowed(Question{Action: egress.ActionRequest, Method: "GET", Scheme: "https", Host: "API.Example.com.", Port: port, Path: "/items"}) {
 		t.Error("upper case host is refused")
@@ -319,30 +314,8 @@ func TestRefusedTunnelIsExplainedToTheOperatorOnly(t *testing.T) {
     when: action == "http.request" && destination.host == "pinned.example.com" && request.method == "DELETE"
     result: {effect: deny}
 `)
-	address := net.JoinHostPort(hostPinned, strconv.Itoa(int(w.network.tlsPort)))
-	var d net.Dialer
-	conn, err := d.DialContext(timeout(t), "tcp", n.proxyAddr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close() }()
-	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	credentials := base64.StdEncoding.EncodeToString([]byte(w.name + ":" + w.token))
-	if _, err := fmt.Fprintf(conn, "CONNECT %[1]s HTTP/1.1\r\nHost: %[1]s\r\nProxy-Authorization: Basic %[2]s\r\n\r\n", address, credentials); err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	answer, err := httputil.DumpResponse(resp, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.StatusCode != http.StatusForbidden || strings.Contains(string(answer), "keep-secret-name") {
+	status, answer := connectAnswer(t, n, w, hostPinned)
+	if status != http.StatusForbidden || strings.Contains(answer, "keep-secret-name") {
 		t.Fatalf("the client got:\n%s", answer)
 	}
 	e, err := n.Explain(t.Context(), Question{Workload: w.id(), Action: egress.ActionConnect, Host: hostPinned, Port: int(w.network.tlsPort)})
@@ -352,7 +325,7 @@ func TestRefusedTunnelIsExplainedToTheOperatorOnly(t *testing.T) {
 	_, page := onPage(t, n, "/explain", url.Values{
 		"workload": {w.id()}, "action": {egress.ActionConnect}, "host": {hostPinned}, "port": {itoa(int64(w.network.tlsPort))},
 	})
-	for _, want := range []string{"No tunnel:", "keep-secret-name", "<td>access</td>"} {
+	for _, want := range []string{"Blocked by:", "keep-secret-name", "<td>access</td>"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page does not say %q", want)
 		}

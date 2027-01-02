@@ -10,11 +10,11 @@ require (
 	github.com/aurimasniekis/go-x/auth/token v0.11.0
 	github.com/aurimasniekis/go-x/backoff v0.2.0
 	github.com/aurimasniekis/go-x/credential/core v0.2.1
-	github.com/aurimasniekis/go-x/gateway/core v0.3.2
+	github.com/aurimasniekis/go-x/gateway/core v0.3.3
 	github.com/aurimasniekis/go-x/keyring v0.2.0
 	github.com/aurimasniekis/go-x/netpolicy v0.3.2
 	github.com/aurimasniekis/go-x/network/dns v0.2.0
-	github.com/aurimasniekis/go-x/network/egress v0.3.2
+	github.com/aurimasniekis/go-x/network/egress v0.4.0
 	github.com/aurimasniekis/go-x/network/relay v0.1.0
 	github.com/aurimasniekis/go-x/pki/ca v0.1.1
 	github.com/aurimasniekis/go-x/pki/sqlstore v0.1.0
