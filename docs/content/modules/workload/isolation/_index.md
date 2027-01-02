@@ -72,7 +72,10 @@ cannot be confirmed. `Wait` then matches `isolation.ErrBroken`, and also
 - A UDP target that gets no answer does not show that no datagram left.
 - Ordinary connections miss a socket tied to an interface, and the `vsock`
   kind misses the 32-bit entry and `io_uring`: use `bound_udp` and `vsock_any`
-  for the host, or `bound_connect` where the host routes back to the workload.
+  for the host, or `bound_connect` and `udp` where the host routes back to the
+  workload.
+- A bound probe judges the network as it is while it runs: start it when the
+  workload's and the host's addresses are ready.
 - The bound kinds do not try broadcast or multicast; see the host's settings in
   the probing guide.
 - A refused connection shows nothing, so a platform whose filter rejects

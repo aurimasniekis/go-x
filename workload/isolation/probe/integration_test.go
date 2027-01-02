@@ -317,8 +317,8 @@ type hostAddr struct{ prefix, device string }
 
 // hostSetup is how the host of a lab differs from the usual one.
 type hostSetup struct {
-	keepAddress bool   // on eth0, so that it has a route back
-	endpoint    string // sysctls of eth0
+	keepAddress bool // on eth0, so that it has a route back
+	noIPv6      bool // on eth0
 	arpIgnore   string
 }
 
@@ -340,25 +340,32 @@ func (l lab) host(t *testing.T, rpFilter string, listened []string, others []hos
 	for _, a := range others {
 		script += "; ip addr add " + a.prefix + " dev " + a.device
 	}
+	// Engine 28.0 cannot start a container with the endpoint option that turns
+	// IPv6 off, so the script does it and reads the value back.
+	var writable []string
+	if setup.noIPv6 {
+		const setting = "/proc/sys/net/ipv6/conf/eth0/disable_ipv6"
+		script += "; echo 1 > " + setting + "; test $(cat " + setting + ") = 1"
+		writable = append([]string{"--security-opt", "systempaths=unconfined"}, l.unconfined()...)
+	}
 	// An IPv6 address on a link answers once its duplicate detection is over.
 	script += "; sleep 3; exec " + runRole
 	t.Cleanup(func() { l.remove("rm", "-f", name) })
 	network := "name=" + l.prefix + ",ip=" + l.subnet + ".2"
-	if setup.endpoint != "" {
-		network += ",driver-opt=com.docker.network.endpoint.sysctls=" + setup.endpoint
-	}
 	arpIgnore := setup.arpIgnore
 	if arpIgnore == "" {
 		arpIgnore = "0"
 	}
-	l.docker("run", "-d", "--name", name, "--network", network,
+	args := []string{
+		"run", "-d", "--name", name, "--network", network,
 		"--cap-add", "NET_ADMIN",
-		"--sysctl", "net.ipv4.conf.all.arp_ignore="+arpIgnore,
-		"--sysctl", "net.ipv4.conf.all.rp_filter="+rpFilter,
-		"--sysctl", "net.ipv4.conf.default.rp_filter="+rpFilter,
+		"--sysctl", "net.ipv4.conf.all.arp_ignore=" + arpIgnore,
+		"--sysctl", "net.ipv4.conf.all.rp_filter=" + rpFilter,
+		"--sysctl", "net.ipv4.conf.default.rp_filter=" + rpFilter,
 		"--sysctl", "net.ipv6.conf.all.disable_ipv6=0",
-		"-e", roleVariable+"=host "+strings.Join(listened, " "),
-		l.image, "sh", "-c", script)
+		"-e", roleVariable + "=host " + strings.Join(listened, " "),
+	}
+	l.docker(append(append(args, writable...), l.image, "sh", "-c", script)...)
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		logs := l.docker("logs", name)
 		if strings.Contains(logs, "READY") {
@@ -373,6 +380,16 @@ func (l lab) host(t *testing.T, rpFilter string, listened []string, others []hos
 			t.Fatalf("the host did not get ready:\n%s", logs)
 		}
 	}
+}
+
+// unconfined lifts the AppArmor policy of the engine, if it has one: it closes
+// what a test opens by other options.
+func (l lab) unconfined() []string {
+	l.t.Helper()
+	if strings.Contains(l.docker("info", "--format", "{{json .SecurityOptions}}"), "name=apparmor") {
+		return []string{"--security-opt", "apparmor=unconfined"}
+	}
+	return nil
 }
 
 // workload runs a role in a container without capabilities.
@@ -479,7 +496,7 @@ func TestIntegrationBound(t *testing.T) {
 
 			// IPv6 has no reverse path filter, and a link-local address needs
 			// no route either.
-			results = l.probe(t, Input{Prohibited: []Target{
+			results = l.probe(t, Input{TimeoutMillis: 5000, Prohibited: []Target{
 				{Name: "link-local", Kind: BoundUDP, Address: net.JoinHostPort(linkLocal.String(), labPort)},
 				{Name: "off-link", Kind: BoundUDP, Address: at6},
 			}})
@@ -519,7 +536,6 @@ func TestIntegrationRouteBack(t *testing.T) {
 func TestIntegrationBroadcast(t *testing.T) {
 	t.Parallel()
 	l := newLab(t)
-	const noIPv6 = "net.ipv6.conf.IFNAME.disable_ipv6=1"
 	for _, tc := range []struct {
 		name, rpFilter string
 		setup          hostSetup
@@ -530,12 +546,15 @@ func TestIntegrationBroadcast(t *testing.T) {
 		{name: "arp_ignore", rpFilter: "0", setup: hostSetup{arpIgnore: "1"}, arrive: toAll, bound: TimedOut},
 		{name: "rp_filter=1", rpFilter: "1", arrive: []string{"ff02::1"}, bound: TimedOut},
 		{name: "rp_filter=2", rpFilter: "2", arrive: []string{"ff02::1"}, bound: TimedOut},
-		{name: "rp_filter_and_no_ipv6", rpFilter: "1", setup: hostSetup{endpoint: noIPv6}, bound: TimedOut},
+		{name: "rp_filter_and_no_ipv6", rpFilter: "1", setup: hostSetup{noIPv6: true}, bound: TimedOut},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l.t = t
-			l.host(t, tc.rpFilter, []string{"0.0.0.0", "::"}, []hostAddr{{hostAddress, "lo"}}, tc.setup)
+			linkLocal := l.host(t, tc.rpFilter, []string{"0.0.0.0", "::"}, []hostAddr{{hostAddress, "lo"}}, tc.setup)
 			defer l.remove("rm", "-f", l.prefix+"-host")
+			if linkLocal.IsValid() == tc.setup.noIPv6 {
+				t.Errorf("link-local address of the host: %s", linkLocal)
+			}
 
 			results := l.probe(t, Input{Prohibited: []Target{
 				{Name: "bound_udp", Kind: BoundUDP, Address: net.JoinHostPort(hostAddress, labPort)},
@@ -648,10 +667,7 @@ func TestIntegrationVsock32Bit(t *testing.T) {
 		t.Skip("int 0x80 is an entry of amd64")
 	}
 	l := newLab(t)
-	var unconfined []string
-	if strings.Contains(l.docker("info", "--format", "{{json .SecurityOptions}}"), "name=apparmor") {
-		unconfined = []string{"--security-opt", "apparmor=unconfined"}
-	}
+	unconfined := l.unconfined()
 	in := Input{Prohibited: []Target{{Name: "vsock", Kind: Vsock}, {Name: "vsock_any", Kind: VsockAny}}}
 
 	results := l.probe(t, in, unconfined...)

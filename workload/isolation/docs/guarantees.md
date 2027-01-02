@@ -41,7 +41,8 @@ else is a problem. A waiver cannot name it.
 
 A finding may name the kinds of probe targets behind it in `Probes`.
 `Check` does not read it; [isolationtest](../isolationtest/suite.go) requires
-`bound_udp` (or, where the host routes back to the workload, `bound_connect`)
+`bound_udp` (or, where the host routes back to the workload, `bound_connect`
+and `udp`)
 behind an enforced `network.no_host` and `vsock_any` behind an enforced
 `host.no_vsock`, because without them [a probe misses a way
 past](probe.md).

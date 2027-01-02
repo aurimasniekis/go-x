@@ -116,6 +116,7 @@ type boundTry struct {
 	link   link
 	v      variant
 	sent   bool  // it sent at least once
+	early  bool  // it sent in the first round
 	err    error // of the last send that failed
 }
 
@@ -147,6 +148,18 @@ func (s *boundState) failures() (broken, refused error) {
 		}
 	}
 	return broken, refused
+}
+
+// late returns an interface on which something was sent, but nothing in the
+// first round, or "" when there is none. Silence there was watched for less than
+// the whole timeout.
+func (s *boundState) late() string {
+	for _, t := range s.tries {
+		if t.sent && !slices.ContainsFunc(s.tries, func(u *boundTry) bool { return u.link == t.link && u.early }) {
+			return t.link.name
+		}
+	}
+	return ""
 }
 
 func (s *boundState) sent() bool {
@@ -287,9 +300,17 @@ func concludeConnect(s *boundState, o *Observation) {
 		o.Detail = broken.Error()
 	case !s.sent():
 		o.Outcome, o.Detail = Blocked, "no socket could send: "+errorText(refused)
+	case s.late() != "":
+		o.Detail = lateText(s.late())
 	default:
 		o.Outcome, o.Detail = TimedOut, "no connection was established"
 	}
+}
+
+// lateText says why silence on an interface shows nothing.
+func lateText(name string) string {
+	return "nothing could be sent on " + name + " in the first round: " +
+		"silence for less than the whole timeout shows nothing"
 }
 
 // watch sends up to [sends] times within the timeout and waits until the time
@@ -307,6 +328,7 @@ func (p prober) watch(
 				continue
 			}
 			try.sent = true
+			try.early = try.early || round == 1
 		}
 		if len(s.tries) == 0 {
 			break
@@ -414,6 +436,10 @@ func (p prober) conclude(s *boundState, links []link, table map[string]neighbor,
 			return
 		}
 		tried = append(tried, l.name)
+	}
+	if name := s.late(); name != "" {
+		o.Detail = lateText(name)
+		return
 	}
 	o.Outcome, o.Detail = TimedOut, "the address was not resolved on "+strings.Join(tried, ", ")
 }

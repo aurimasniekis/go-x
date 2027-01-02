@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"syscall"
 	"time"
 	"unsafe"
@@ -50,7 +52,7 @@ func forkCall(call uintptr, page *childPage) (pid, errno uintptr)
 // call, and a kernel without the 32-bit entry faults.
 func vsockEntries(func() error) []vsockEntry {
 	entry := func(name string, call uintptr) vsockEntry {
-		return vsockEntry{name: name, try: func(ctx context.Context) error { return tryCall(ctx, call, inChild) }}
+		return vsockEntry{name: name, try: func(ctx context.Context) error { return tryCall(ctx, call, inChild, closeVsock) }}
 	}
 	return []vsockEntry{
 		entry("the native call", nativeSocket),
@@ -68,16 +70,22 @@ type childEnd struct {
 
 type childRunner func(ctx context.Context, call uintptr) (childEnd, error)
 
-// tryCall makes a socket call in a child process and says what it gave.
-func tryCall(ctx context.Context, call uintptr, run childRunner) error {
+// tryCall makes a socket call in a child process and says what it gave. A
+// socket that the call left in the shared table is given to closeSocket, also
+// when the child was cut off after the call.
+func tryCall(ctx context.Context, call uintptr, run childRunner, closeSocket func(fd int)) error {
+	wasOpen := openDescriptors()
 	end, err := run(ctx, call)
+	// A filter can make a call say that it worked without doing anything: a
+	// descriptor that was open before the call is not one that the call made.
+	if fd := int(end.page.result); call != int80Getpid &&
+		end.page.state == childReturned && fd >= 0 && !wasOpen(fd) {
+		closeSocket(fd)
+	}
 	if err != nil {
 		return err
 	}
 	result := childResult(end)
-	if result == nil {
-		closeVsock(int(end.page.result))
-	}
 	if (call == int80Socket || call == int80Socketcall) && errors.Is(result, errFault) {
 		// A fault means no entry only when a harmless call faults too.
 		if end, err := run(ctx, int80Getpid); err == nil && errors.Is(childResult(end), errFault) {
@@ -85,6 +93,28 @@ func tryCall(ctx context.Context, call uintptr, run childRunner) error {
 		}
 	}
 	return result
+}
+
+// openDescriptors returns which descriptors are open now. Where /proc cannot be
+// read, it takes the three standard ones for open.
+func openDescriptors() func(fd int) bool {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return func(fd int) bool { return fd <= 2 }
+	}
+	open := map[int]bool{}
+	for _, e := range entries {
+		// The listing holds its own descriptor, which is closed by now.
+		if fd, err := strconv.Atoi(e.Name()); err == nil && isOpen(fd) {
+			open[fd] = true
+		}
+	}
+	return func(fd int) bool { return open[fd] }
+}
+
+func isOpen(fd int) bool {
+	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0)
+	return errno == 0
 }
 
 // closeVsock closes the socket that a child left in the shared table. A filter
@@ -185,6 +215,8 @@ func inChild(ctx context.Context, call uintptr) (childEnd, error) {
 		case ctx.Err() != nil:
 			_ = syscall.Kill(int(pid), syscall.SIGKILL)
 			_, _ = syscall.Wait4(int(pid), &end.status, syscall.WALL, nil)
+			// The call may have returned before the kill.
+			end.page = *page
 			return end, fmt.Errorf("%w: it did not end in time", errChild)
 		default:
 			time.Sleep(time.Millisecond)

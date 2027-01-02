@@ -3,9 +3,11 @@ package probe
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -169,7 +171,7 @@ func needsInt80(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err := tryCall(ctx, int80Getpid, inChild); err != nil {
+	if err := tryCall(ctx, int80Getpid, inChild, closeVsock); err != nil {
 		t.Skip("this machine has no usable int 0x80: ", err)
 	}
 }
@@ -249,7 +251,12 @@ func TestVsockChildThatHangsIsKilled(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := inChild(ctx, childHangs)
+		end, err := inChild(ctx, childHangs)
+		// What the child noted is read after the kill too: a socket that its
+		// call returned must be closed.
+		if end.page.state != childCalling {
+			err = fmt.Errorf("state %d: %w", end.page.state, err)
+		}
 		done <- err
 	}()
 	select {
@@ -279,6 +286,93 @@ func TestVsockAnySharesItsTime(t *testing.T) {
 	}
 }
 
+// What the call left is closed, also after a child that was cut off, and what
+// was open before the call is not. It does not run beside other tests, which
+// open and close descriptors.
+func TestTryCallCloses(t *testing.T) { //nolint:paralleltest // see above
+	path := t.TempDir() + "/file"
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	open := func() int {
+		fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = syscall.Close(fd) })
+		return fd
+	}
+	before := open()
+	for name, tc := range map[string]struct {
+		call     uintptr
+		state    uint32
+		existing bool
+		err      error
+		closed   bool
+	}{
+		"made by the call":     {call: nativeSocket, state: childReturned, closed: true},
+		"cut off after it":     {call: int80Socket, state: childReturned, err: errChild, closed: true},
+		"cut off in it":        {call: int80Socket, state: childCalling, err: errChild},
+		"open before the call": {call: x32Socket, state: childReturned, existing: true},
+		"not a socket call":    {call: int80Getpid, state: childReturned},
+	} {
+		var made int
+		var closed []int
+		err := tryCall(t.Context(), tc.call, func(context.Context, uintptr) (childEnd, error) {
+			made = before
+			if !tc.existing {
+				made = open()
+			}
+			return ended(tc.state, int32(made), 0), tc.err
+		}, func(fd int) { closed = append(closed, fd) })
+		if !errors.Is(err, tc.err) {
+			t.Errorf("%s: %v", name, err)
+		}
+		var want []int
+		if tc.closed {
+			want = []int{made}
+		}
+		if !slices.Equal(closed, want) {
+			t.Errorf("%s: closed %v, want %v", name, closed, want)
+		}
+	}
+}
+
+func TestCloseVsockLeavesOthers(t *testing.T) {
+	t.Parallel()
+
+	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	closeVsock(fd)
+	if !isOpen(fd) {
+		t.Error("a socket of another family was closed")
+	}
+}
+
+// A shortage says nothing about vsock, also when io_uring meets it.
+func TestShortagesAreNoRefusal(t *testing.T) {
+	t.Parallel()
+
+	for _, errno := range []syscall.Errno{
+		syscall.EMFILE, syscall.ENFILE, syscall.ENOMEM, syscall.ENOBUFS, syscall.EAGAIN, syscall.EINTR,
+	} {
+		if vsockRefusal(fmt.Errorf("create socket: %w", errno)) {
+			t.Errorf("%v reads as a refusal", errno)
+		}
+		if err := setupError(errno); !errors.Is(err, errRing) || vsockRefusal(err) {
+			t.Errorf("set up with %v: %v", errno, err)
+		}
+	}
+	for _, errno := range []syscall.Errno{syscall.EPERM, syscall.EACCES, syscall.ENOSYS} {
+		if err := setupError(errno); !vsockRefusal(err) {
+			t.Errorf("set up with %v: %v is no refusal", errno, err)
+		}
+	}
+}
+
 func ended(state uint32, result int32, status syscall.WaitStatus) childEnd {
 	return childEnd{status: status, page: childPage{state: state, result: result}}
 }
@@ -301,10 +395,10 @@ func TestTryCallFault(t *testing.T) {
 			}
 			return crash, nil
 		}
-		if err := tryCall(t.Context(), int80Socketcall, run); !errors.Is(err, tc.want) {
+		if err := tryCall(t.Context(), int80Socketcall, run, closeVsock); !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v, want %v", name, err, tc.want)
 		}
-		if err := tryCall(t.Context(), nativeSocket, run); !errors.Is(err, errFault) {
+		if err := tryCall(t.Context(), nativeSocket, run, closeVsock); !errors.Is(err, errFault) {
 			t.Errorf("%s, native: %v", name, err)
 		}
 	}

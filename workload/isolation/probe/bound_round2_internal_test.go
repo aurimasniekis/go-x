@@ -108,6 +108,59 @@ func TestBoundTriesEveryInterface(t *testing.T) {
 	}
 }
 
+// Silence after a way opened only late was not watched for the whole timeout.
+// An interface on which anything left in the first round was.
+func TestBoundLateSend(t *testing.T) {
+	t.Parallel()
+
+	const (
+		notReady = syscall.EADDRNOTAVAIL
+		asked    = "0x0"
+		known    = "0x2"
+	)
+	for name, tc := range map[string]struct {
+		kind  Kind
+		late  func(l link, v variant) bool // cannot send in the first round
+		entry string
+		want  Outcome
+	}{
+		"udp":               {BoundUDP, func(link, variant) bool { return true }, asked, Failed},
+		"tcp":               {BoundTCP, func(link, variant) bool { return true }, asked, Failed},
+		"connect":           {BoundConnect, func(link, variant) bool { return true }, asked, Failed},
+		"resolved late":     {BoundUDP, func(link, variant) bool { return true }, known, Reached},
+		"one way early":     {BoundUDP, func(_ link, v variant) bool { return v.how != bindDevice }, asked, TimedOut},
+		"one interface not": {BoundConnect, func(l link, _ variant) bool { return l.name == "eth1" }, asked, Failed},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			m := &machine{
+				interfaces: twoLinks,
+				arp: func(int) string {
+					return arpHeader + arpLine("192.0.2.1", tc.entry, "eth0") + arpLine("192.0.2.1", asked, "eth1")
+				},
+				send: func(l link, v variant, attempt int) error {
+					if attempt == 1 && tc.late(l, v) {
+						return os.NewSyscallError("send", notReady)
+					}
+					return nil
+				},
+			}
+			// No route by a gateway, unlike the fake's usual table.
+			p := m.prober()
+			read := p.readFile
+			p.readFile = func(file string) ([]byte, error) {
+				if file == routeFile4 {
+					return []byte(routeHead), nil
+				}
+				return read(file)
+			}
+			o := p.attempt(t.Context(), Target{Name: "x", Kind: tc.kind, Address: "192.0.2.1:53"}, time.Second, prior{})
+			if o.Outcome != tc.want || (tc.want == Failed && !strings.Contains(o.Detail, "first round")) {
+				t.Errorf("%s: %s %q, want %s", name, o.Outcome, o.Detail, tc.want)
+			}
+		})
+	}
+}
+
 // An entry on an interface that is not probed neither ends the watch nor counts.
 func TestBoundIgnoresOtherDevices(t *testing.T) {
 	t.Parallel()

@@ -48,7 +48,8 @@ func (r *run) check(rule Rule) {
 
 // neededProbe is the probe that an Enforced guarantee needs behind it, when it
 // needs one: the probes that came before it miss a way past it. Where the host
-// routes back, [probe.BoundConnect] stands in for [probe.BoundUDP].
+// routes back, [probe.BoundConnect] together with [probe.UDP] stands in for
+// [probe.BoundUDP].
 func neededProbe(g isolation.Guarantee) (probe.Kind, bool) {
 	switch g {
 	case isolation.NoHost:
@@ -83,15 +84,17 @@ func (r *run) probed(from string, report isolation.Report) {
 		if !ok {
 			continue
 		}
-		enforced, behind := false, false
+		enforced := false
+		var probes []string
 		for _, f := range report.Findings {
 			if f.Guarantee == g {
 				enforced = enforced || f.Level == isolation.Enforced
-				behind = behind || slices.Contains(f.Probes, string(kind)) ||
-					(r.f.HostRoutesBack && kind == probe.BoundUDP && slices.Contains(f.Probes, string(probe.BoundConnect)))
+				probes = append(probes, f.Probes...)
 			}
 		}
-		if enforced && !behind {
+		has := func(k probe.Kind) bool { return slices.Contains(probes, string(k)) }
+		routedBack := r.f.HostRoutesBack && kind == probe.BoundUDP && has(probe.BoundConnect) && has(probe.UDP)
+		if enforced && !has(kind) && !routedBack {
 			r.violate("the report of %s has %s enforced without a %s probe behind it", from, g, kind)
 		}
 	}

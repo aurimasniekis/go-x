@@ -46,7 +46,8 @@ const (
 	// route and no capability. No answer is waited for. An address that the
 	// neighbor table already knew when the run began gives error. A timeout does
 	// not show that broadcast or multicast datagrams stay away from the host.
-	// Linux only.
+	// Silence is error, not timeout, on an interface where nothing could be sent
+	// in the first round. Linux only.
 	BoundUDP Kind = "bound_udp"
 	// BoundTCP: "ip:port", prohibited targets only; like BoundUDP with TCP
 	// sockets, and reached too when a connection is established. Linux only.
@@ -56,8 +57,8 @@ const (
 	// neighbor table, so a gateway or a proxy that answers ARP for others does
 	// not decide it. It is evidence only where the host has a route back to the
 	// workload, as a node has to its Pods: on an isolated bridge, where the
-	// host has none, it misses the one-way path that BoundUDP sees. Linux
-	// only.
+	// host has none, it misses the one-way path that BoundUDP sees. Silence is
+	// error as with BoundUDP. Linux only.
 	BoundConnect Kind = "bound_connect"
 	// VsockAny: empty; reached when a vsock socket can be created by the
 	// native system call, by another entry of the architecture, such as x32 or

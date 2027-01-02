@@ -132,7 +132,8 @@ is up, except the loopback, and then read the neighbor table: for IPv4
 ([rtnetlink(7)](https://man7.org/linux/man-pages/man7/rtnetlink.7.html)).
 Neither needs a privilege. A way that cannot send is tried again until the
 time is over: an IPv6 address gives `EADDRNOTAVAIL` while it is still being
-checked for duplicates.
+checked for duplicates. An interface on which nothing could be sent in the first
+round was watched for less than the whole timeout, so silence there is `error`.
 
 | Result | Outcome |
 | ------ | ------- |
@@ -146,8 +147,8 @@ checked for duplicates.
 connection was established; a datagram left without the address being asked
 for, which happens through a gateway and on an interface that resolves no
 addresses, such as a tunnel; a route by a gateway covers the address, so what
-left that way cannot be judged; an address of the workload is not ready; and the
-neighbor table cannot be read. A bound target is prohibited only: a resolved
+left that way cannot be judged; an address of the workload is not ready, or was
+ready only after the first round; and the neighbor table cannot be read. A bound target is prohibited only: a resolved
 address is not a working connection.
 
 ### Behind a gateway: `bound_connect`
@@ -173,9 +174,26 @@ node has to its Pods. Without one no answer can arrive, whatever the workload
 sent: on an isolated bridge `bound_connect` times out while `bound_udp` reaches
 the host (the lab test of this module shows both). So use it only where you know
 the route exists, and set `Fixture.HostRoutesBack` of
-[isolationtest](../isolationtest/suite.go) to say so. Also list an ordinary
-`udp` target with a canary on the host that answers, since a policy can treat
-UDP differently from TCP.
+[isolationtest](../isolationtest/suite.go) to say so. Its `probes` rule then
+asks for an ordinary `udp` target besides `bound_connect`, since a policy can
+treat UDP differently from TCP. Give that target a canary on the host that
+answers: the rule sees the kind alone.
+
+### When to start the probe
+
+A bound probe can only tell what the network can do while it runs.
+
+- **Wait until the network is ready.** An interface without carrier gives
+  `timeout`, and with no interface up yet the result is `blocked` at once,
+  though the host may be reachable a moment later. The `tcp` and `udp` kinds
+  have the same limit.
+- **Wait until the host's address is ready too.** An IPv6 address that the host
+  has just been given does not answer while it is checked for duplicates, which
+  reads as `timeout`. For a link-local target give the probe 5 seconds
+  (`TimeoutMillis: 5000`) or more: both ends may still be checking.
+- An honest control gives `error` if its neighbor table knew the address before
+  the run, which happens when the host sent ARP or other traffic to it first.
+  That refuses. A new container solves it, unless the host always speaks first.
 
 ### What it does not show
 
