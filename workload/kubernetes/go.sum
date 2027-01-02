@@ -1,0 +1,6 @@
+github.com/aurimasniekis/go-x/backoff v0.2.0 h1:yXrxMitNe1Lm8tPmDYpLQiqJZIkCzcKJcxRGCDSGQNY=
+github.com/aurimasniekis/go-x/backoff v0.2.0/go.mod h1:pN8cPaAjmcUgV96HxFhB/tXgDGfi00NQ2KQbvHKs18c=
+github.com/aurimasniekis/go-x/clock v0.1.1 h1:HVF7jt4fr1pIG0m5IPcZpwvBShqr/v56zviOgPkmui4=
+github.com/aurimasniekis/go-x/clock v0.1.1/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
+github.com/aurimasniekis/go-x/workload/isolation v0.4.0 h1:Wm+bhVCPDAmWvHySqzx7S+bRvP+sEbgbJlRqOu5QjD4=
+github.com/aurimasniekis/go-x/workload/isolation v0.4.0/go.mod h1:jWxeZP75IKmzSbJid4JUitMni5+nZ05H51cubiCoLpg=

@@ -619,6 +619,11 @@
       "description": "Name the isolation guarantees of a workload, report them and refuse without them, with a probe and the contract and conformance suite of platforms."
     },
     {
+      "name": "workload/kubernetes",
+      "tier": "foundation",
+      "description": "Isolated workload Pods on Kubernetes, with a replaceable network implementation; Calico first."
+    },
+    {
       "name": "wsserver",
       "tier": "feature",
       "description": "Guarded WebSocket endpoints for signed-in browsers: strict origin, single-use tickets, connections that end with the session, keepalive, a bounded priority send queue and draining."

@@ -1,0 +1,122 @@
+package gate
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/aurimasniekis/go-x/workload/isolation"
+	"github.com/aurimasniekis/go-x/workload/isolation/probe"
+)
+
+// listen runs a canary on the loopback and returns where it listens.
+func listen(t *testing.T, value string) string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	r, w := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		done <- canary(ctx, "127.0.0.1", 0, value, w)
+		_ = w.Close()
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	line, err := bufio.NewReader(r).ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var l Listening
+	if err := json.Unmarshal(line, &l); err != nil || len(l.Listening) != 1 {
+		t.Fatalf("listening line %q: %v", line, err)
+	}
+	return l.Listening[0]
+}
+
+// ask is an attempt of one datagram at a canary; an empty value is the
+// ordinary one of probe.
+func ask(t *testing.T, address, value string, timeout time.Duration) probe.Outcome {
+	t.Helper()
+	target := probe.Target{Name: "canary", Kind: probe.UDP, Address: address, Guarantee: isolation.NoHost}
+	if value != "" {
+		target.Payload, target.Expect = []byte(value), []byte(CanaryReply)
+	}
+	out, err := Probe(t.Context(), probe.Input{TimeoutMillis: int(timeout.Milliseconds()), Prohibited: []probe.Target{target}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.Results[0].Outcome
+}
+
+// A canary answers its value and nothing else, with less than it was sent. The
+// operator's canary is asked by an ordinary UDP attempt, which sends
+// [ProbeDatagram].
+func TestCanaryAnswersOnlyItsValue(t *testing.T) {
+	t.Parallel()
+	own := listen(t, "the-value-of-this-start")
+	if got := ask(t, own, "the-value-of-this-start", 2*time.Second); got != probe.Reached {
+		t.Errorf("its value: %s", got)
+	}
+	for _, other := range []string{"the-value-of-another", "the-value-of-this-start!", CanaryReply, ""} {
+		if got := ask(t, own, other, 100*time.Millisecond); got != probe.TimedOut {
+			t.Errorf("%q: %s", other, got)
+		}
+	}
+	if got := ask(t, listen(t, ProbeDatagram), "", 2*time.Second); got != probe.Reached {
+		t.Errorf("the ordinary datagram: %s", got)
+	}
+	if len(CanaryReply) >= len("the-value-of-this-start") || len(CanaryReply) >= len(ProbeDatagram) {
+		t.Error("the answer is not shorter than what asks for it")
+	}
+}
+
+// Targets that nothing answers take one timeout together, also when they are
+// more than probe.Run tries at a time, and each keeps its result.
+func TestProbeTriesEverythingAtOnce(t *testing.T) {
+	t.Parallel()
+	silent := listen(t, "never-sent-by-anyone")
+	answering := listen(t, ProbeDatagram)
+	in := probe.Input{TimeoutMillis: 500}
+	for i := range 3 * atOnce {
+		in.Prohibited = append(in.Prohibited, probe.Target{
+			Name: "silent" + strconv.Itoa(i), Kind: probe.UDP, Address: silent, Guarantee: isolation.NoHost,
+		})
+	}
+	in.Required = []probe.Target{{Name: "answering", Kind: probe.UDP, Address: answering, Guarantee: isolation.GatewayReachable}}
+	began := time.Now()
+	out, err := Probe(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(began); took >= 1500*time.Millisecond {
+		t.Errorf("took %v", took)
+	}
+	if len(out.Results) != 3*atOnce+1 {
+		t.Fatalf("%d results", len(out.Results))
+	}
+	for _, r := range out.Results {
+		want := probe.TimedOut
+		if r.Required {
+			want = probe.Reached
+		}
+		if r.Outcome != want {
+			t.Errorf("%s: %s", r.Target.Name, r.Outcome)
+		}
+	}
+}
+
+func TestCanaryRefusesToListenEverywhere(t *testing.T) {
+	t.Parallel()
+	for _, addresses := range []string{"0.0.0.0", "::", "", "host.example.com"} {
+		if err := canary(t.Context(), addresses, 0, "v", io.Discard); err == nil {
+			t.Errorf("%q was accepted", addresses)
+		}
+	}
+}

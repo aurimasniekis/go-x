@@ -60,6 +60,7 @@
         "TestIntegration/writable_root,_as_root",
         "TestIntegration/read-only_root,_as_nobody",
         "TestIntegration/revoke_and_close",
+        "TestIntegration/without_a_network",
         "TestIntegration/a_start_that_fails",
         "TestIntegration/sweep"
       ],
@@ -70,38 +71,98 @@
     {
       "module": "workload/docker",
       "suite": "docker",
-      "run": "^TestIntegration",
+      "run": "^TestIntegration([^S]|S[^o])",
       "min_engine": "28.0",
       "docker": true,
       "require": [
-        "TestIntegrationPreflight",
-        "TestIntegrationProxyIgnoringClients",
+        "TestIntegrationAttacks",
         "TestIntegrationConformance",
         "TestIntegrationConformance/broken",
+        "TestIntegrationConformance/close",
         "TestIntegrationConformance/failed-steps",
+        "TestIntegrationConformance/follow-logs",
         "TestIntegrationConformance/gateway-token",
+        "TestIntegrationConformance/generations",
+        "TestIntegrationConformance/no-network",
+        "TestIntegrationConformance/no-network-broken",
+        "TestIntegrationConformance/ports",
+        "TestIntegrationConformance/preflight",
         "TestIntegrationConformance/probes",
-        "TestIntegrationManyStarts",
-        "TestIntegrationSweep",
-        "TestIntegrationAttacks",
+        "TestIntegrationConformance/start-refuses",
+        "TestIntegrationConformance/sweep",
+        "TestIntegrationConformance/target",
+        "TestIntegrationConformance/waivers",
+        "TestIntegrationDisposableEngine",
+        "TestIntegrationDisposableEngine/bound_sockets",
+        "TestIntegrationDisposableEngine/host_interface",
+        "TestIntegrationDisposableEngine/kill",
+        "TestIntegrationDisposableEngine/kill_live_restore",
+        "TestIntegrationDisposableEngine/metadata",
+        "TestIntegrationDisposableEngine/no_network",
+        "TestIntegrationDisposableEngine/socket_relay",
+        "TestIntegrationDisposableEngine/vsock",
         "TestIntegrationForgedFrames",
         "TestIntegrationImageLabels",
+        "TestIntegrationListenerAnswers",
+        "TestIntegrationManyStarts",
         "TestIntegrationNoIPv6",
-        "TestIntegrationVsock",
-        "TestIntegrationDisposableEngine",
-        "TestIntegrationDisposableEngine/vsock",
-        "TestIntegrationDisposableEngine/bound_sockets",
-        "TestIntegrationDisposableEngine/metadata",
-        "TestIntegrationDisposableEngine/kill",
-        "TestIntegrationDisposableEngine/kill_live_restore"
+        "TestIntegrationNoNetwork",
+        "TestIntegrationNoNetworkAttach",
+        "TestIntegrationPreflight",
+        "TestIntegrationProxyIgnoringClients",
+        "TestIntegrationSweep",
+        "TestIntegrationVsock"
       ],
       "images": {
         "DOCKER_ALPINE_IMAGE": "alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
         "DOCKER_TOOLS_IMAGE": "buildpack-deps:bookworm-scm@sha256:f72a59dae9cb6862c944362ab93ec2d99cda8d2b8dbbabfb4b0b8a2ae832ebae",
         "DOCKER_DIND_IMAGE": "docker:29.10.2-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c"
       }
-      },
-      {
+    },
+    {
+      "module": "workload/docker",
+      "suite": "docker-strict",
+      "run": "^TestIntegrationSocketRelay",
+      "min_engine": "28.0",
+      "docker": true,
+      "require": [
+        "TestIntegrationSocketRelayStalled",
+        "TestIntegrationSocketRelayAttacks",
+        "TestIntegrationSocketRelayConformance",
+        "TestIntegrationSocketRelayConformance/broken",
+        "TestIntegrationSocketRelayConformance/close",
+        "TestIntegrationSocketRelayConformance/failed-steps",
+        "TestIntegrationSocketRelayConformance/follow-logs",
+        "TestIntegrationSocketRelayConformance/gateway-token",
+        "TestIntegrationSocketRelayConformance/generations",
+        "TestIntegrationSocketRelayConformance/no-network",
+        "TestIntegrationSocketRelayConformance/no-network-broken",
+        "TestIntegrationSocketRelayConformance/ports",
+        "TestIntegrationSocketRelayConformance/preflight",
+        "TestIntegrationSocketRelayConformance/probes",
+        "TestIntegrationSocketRelayConformance/start-refuses",
+        "TestIntegrationSocketRelayConformance/sweep",
+        "TestIntegrationSocketRelayConformance/target",
+        "TestIntegrationSocketRelayConformance/waivers",
+        "TestIntegrationSocketRelayForgedFrames",
+        "TestIntegrationSocketRelayImageLabels",
+        "TestIntegrationSocketRelayLoss",
+        "TestIntegrationSocketRelayLoss/pipe",
+        "TestIntegrationSocketRelayLoss/relay",
+        "TestIntegrationSocketRelayManyStarts",
+        "TestIntegrationSocketRelayPorts",
+        "TestIntegrationSocketRelayPreflight",
+        "TestIntegrationSocketRelayProxyIgnoringClients",
+        "TestIntegrationSocketRelaySweep",
+        "TestIntegrationSocketRelayVsock"
+      ],
+      "images": {
+        "DOCKER_ALPINE_IMAGE": "alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
+        "DOCKER_TOOLS_IMAGE": "buildpack-deps:bookworm-scm@sha256:f72a59dae9cb6862c944362ab93ec2d99cda8d2b8dbbabfb4b0b8a2ae832ebae",
+        "DOCKER_DIND_IMAGE": "docker:29.10.2-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c"
+      }
+    },
+    {
       "module": "workload/bootstrap",
       "suite": "docker",
       "run": "^TestIntegrationProbe$",
@@ -146,7 +207,11 @@
       "run": "^TestIntegration",
       "min_engine": "28.0",
       "docker": true,
-      "require": ["TestIntegrationContainer", "TestIntegrationLeftovers"],
+      "require": [
+        "TestIntegrationContainer",
+        "TestIntegrationContainer/without_a_network",
+        "TestIntegrationLeftovers"
+      ],
       "images": {
         "DOCKER_TOOLS_IMAGE": "buildpack-deps:bookworm-scm@sha256:f72a59dae9cb6862c944362ab93ec2d99cda8d2b8dbbabfb4b0b8a2ae832ebae"
       }
@@ -172,6 +237,78 @@
         "images": {
           "SMOKE_IMAGE": "registry.k8s.io/e2e-test-images/agnhost:2.60@sha256:91dd208a8c24aab8f6da6cd1e80128a0f82737fbf6746cdacc27d128962857dc"
         }
+      }
+    },
+    {
+      "module": "workload/kubernetes",
+      "suite": "kind",
+      "run": "^TestIntegrationKind",
+      "min_engine": "28.0",
+      "require": [
+        "TestIntegrationKindFelixSettings",
+        "TestIntegrationKindReach",
+        "TestIntegrationKindGateway",
+        "TestIntegrationKindGateway/without_an_ingress_policy",
+        "TestIntegrationKindOpenConnections",
+        "TestIntegrationKindTier",
+        "TestIntegrationKindWidening",
+        "TestIntegrationKindWidening/calico-network-set_while_running",
+        "TestIntegrationKindWidening/calico-global-network-set_while_running",
+        "TestIntegrationKindLatePolicy",
+        "TestIntegrationKindLatePolicy/never_in_force",
+        "TestIntegrationKindLatePolicy/in_force_late",
+        "TestIntegrationKindEvicted",
+        "TestIntegrationKindLost",
+        "TestIntegrationKindPorts",
+        "TestIntegrationKindHostControl",
+        "TestIntegrationKindPropagation",
+        "TestIntegrationKindTopology",
+        "TestIntegrationKindStubborn",
+        "TestIntegrationKindLargeInjection",
+        "TestIntegrationKindSeccompProfile",
+        "TestIntegrationKindWidening/calico-copy-name_while_running",
+        "TestIntegrationKindWidening/calico-namespace-label_while_running"
+      ],
+      "cluster": {
+        "dataplanes": ["iptables", "nftables", "ebpf"],
+        "timeout": "18m"
+      }
+    },
+    {
+      "module": "workload/kubernetes",
+      "suite": "conformance-lifecycle",
+      "run": "^TestIntegrationConformance$/^(preflight|waivers|failed-steps|close|start-refuses|broken)$",
+      "min_engine": "28.0",
+      "require": [
+        "TestIntegrationConformance",
+        "TestIntegrationConformance/preflight",
+        "TestIntegrationConformance/waivers",
+        "TestIntegrationConformance/failed-steps",
+        "TestIntegrationConformance/close",
+        "TestIntegrationConformance/start-refuses",
+        "TestIntegrationConformance/broken"
+      ],
+      "cluster": {
+        "dataplanes": ["iptables", "nftables", "ebpf"],
+        "timeout": "18m"
+      }
+    },
+    {
+      "module": "workload/kubernetes",
+      "suite": "conformance-generations",
+      "run": "^TestIntegrationConformance$/^(generations|sweep|target|gateway-token|probes)$",
+      "min_engine": "28.0",
+      "require": [
+        "TestIntegrationConformance",
+        "TestIntegrationConformance/generations",
+        "TestIntegrationConformance/sweep",
+        "TestIntegrationConformance/target",
+        "TestIntegrationConformance/gateway-token",
+        "TestIntegrationConformance/probes"
+      ],
+      "cluster": {
+        "dataplanes": ["iptables", "nftables", "ebpf"],
+        "timeout": "18m"
       }
     }
   ]
