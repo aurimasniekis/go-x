@@ -88,9 +88,11 @@ type fakeEngine struct {
 	pullable   map[string]bool
 	subscribed []chan event
 	streamsEnd chan struct{}
-	followsCut chan struct{}   // closed to end followed logs alone
-	started    map[string]bool // workload "id/generation" that had a process
-	requests   []string
+	followsCut chan struct{} // closed to end followed logs alone
+	// followEnded is sent to when a followed log ends.
+	followEnded chan struct{}
+	started     map[string]bool // workload "id/generation" that had a process
+	requests    []string
 
 	// What tests change.
 	down      bool                   // every request fails
@@ -150,7 +152,7 @@ func newFake(t *testing.T) *fakeEngine {
 		},
 		containers: map[string]*fakeContainer{}, networks: map[string]*fakeNetwork{},
 		volumes: map[string]*fakeVolume{}, images: map[string]fakeImageInfo{}, pullable: map[string]bool{},
-		streamsEnd: make(chan struct{}), followsCut: make(chan struct{}), started: map[string]bool{}, fail: map[*regexp.Regexp]int{},
+		streamsEnd: make(chan struct{}), followsCut: make(chan struct{}), followEnded: make(chan struct{}, 16), started: map[string]bool{}, fail: map[*regexp.Regexp]int{},
 		gatewayUp: true, kernelVsock: true, accepts: map[string]bool{goodToken: true}, reachable: map[string]bool{},
 	}
 	f.networks["bridge"] = &fakeNetwork{id: "bridge-id", spec: networkCreate{
@@ -391,6 +393,12 @@ func (f *fakeEngine) write(c *fakeContainer, stream byte, content string) {
 
 // follow streams the output of a container until it ends.
 func (f *fakeEngine) follow(w http.ResponseWriter, r *http.Request, call, id string) {
+	defer func() {
+		select {
+		case f.followEnded <- struct{}{}:
+		default:
+		}
+	}()
 	f.mu.Lock()
 	f.requests = append(f.requests, call+"?follow")
 	c := f.containers[id]
@@ -567,12 +575,8 @@ func (f *fakeEngine) network(w http.ResponseWriter, r *http.Request, parts []str
 				}
 			}
 		}
-		// An ordinary bridge has an address of the host.
-		if !spec.Internal {
-			for i := range spec.IPAM.Config {
-				spec.IPAM.Config[i].Gateway = host(netip.MustParsePrefix(spec.IPAM.Config[i].Subnet), 1).String()
-			}
-		}
+		// As Engine 28 does, an inspection gives the configuration as it was
+		// asked for: no gateway that nobody named.
 		n := &fakeNetwork{id: "n" + f.id(), spec: spec}
 		f.networks[spec.Name] = n
 		reply(w, 201, created{ID: n.id})

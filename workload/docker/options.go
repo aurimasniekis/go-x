@@ -299,8 +299,10 @@ func positive(name string, d time.Duration, set func(*config)) Option {
 	}
 }
 
-// WithLogLimit bounds how much [isolation.Instance] Logs writes. Default
-// [DefaultLogLimit]. What the engine keeps is bounded by [WithEngineLogSize].
+// WithLogLimit bounds how much [isolation.Instance] Logs writes, and how much
+// each call of [isolation.LogFollower] FollowLogs writes in total: either
+// returns [ErrTooLarge] beyond it. Default [DefaultLogLimit]. What the engine
+// keeps is bounded by [WithEngineLogSize].
 func WithLogLimit(n int64) Option {
 	return func(c *config) error {
 		if n <= 0 {

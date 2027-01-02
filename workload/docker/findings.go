@@ -68,6 +68,10 @@ func neededProbe(g isolation.Guarantee) (probe.Kind, bool) {
 const hostRemedy = "on the engine's host set net.ipv4.conf.all.rp_filter to 1 or 2, " +
 	"then waive network.no_host: the platform does not read this setting"
 
+// offlineHostRemedy is what can be done about network.no_host of a workload
+// without a network, where the setting of hostRemedy does not matter.
+const offlineHostRemedy = "find out why no probe could try the host of the engine before waiving network.no_host"
+
 // told is what a probe reached although it must not be, for a guarantee.
 func (f findings) told(g isolation.Guarantee) string {
 	if e := f[g]; e != nil {
@@ -77,12 +81,12 @@ func (f findings) told(g isolation.Guarantee) string {
 }
 
 // reachedRemedy is what can be done about an attempt that succeeded.
-func reachedRemedy(g isolation.Guarantee) string {
+func reachedRemedy(g isolation.Guarantee, mode netMode) string {
 	if !slices.Contains(acceptable(), g) {
 		return "close the way: a waiver does not cover what was reached"
 	}
 	remedy := "close the way, or waive it and accept it with WithAcceptReached"
-	if g == isolation.NoHost {
+	if g == isolation.NoHost && mode == viaRelay {
 		remedy = "on the engine's host set net.ipv4.conf.all.rp_filter to 1 or 2, " +
 			"or waive it and accept it with WithAcceptReached"
 	}
@@ -91,7 +95,7 @@ func reachedRemedy(g isolation.Guarantee) string {
 
 // reached returns a problem for every guarantee that an attempt reached and
 // [WithAcceptReached] does not accept.
-func (p *Platform) reached(f findings, profile isolation.Profile) violations {
+func (p *Platform) reached(f findings, profile isolation.Profile, mode netMode) violations {
 	var problems violations
 	for _, g := range isolation.Guarantees() {
 		told := f.told(g)
@@ -101,7 +105,7 @@ func (p *Platform) reached(f findings, profile isolation.Profile) violations {
 			continue
 		}
 		problems = append(problems, isolation.Problem{
-			Guarantee: g, Reason: clean("was reached (" + told + ")"), Remedy: reachedRemedy(g),
+			Guarantee: g, Reason: clean("was reached (" + told + ")"), Remedy: reachedRemedy(g, mode),
 		})
 	}
 	return problems

@@ -52,15 +52,26 @@ func (p *Platform) reportOf(pf *preflight, f findings, profile isolation.Profile
 		})
 	}
 	r.NoNetwork = pf.noNetwork
+	return adviseOffline(r, pf.mode)
+}
+
+// adviseOffline replaces advice of a report that is about workloads with a
+// relay alone.
+func adviseOffline(r isolation.Report, mode netMode) isolation.Report {
+	for i := range r.Findings {
+		if mode == noNetwork && r.Findings[i].Remedy == hostRemedy {
+			r.Findings[i].Remedy = offlineHostRemedy
+		}
+	}
 	return r
 }
 
 // check is Report.Check, and refuses too what an attempt reached unless
 // WithAcceptReached accepts it: a waiver is for what cannot be shown. What was
 // reached comes first.
-func (p *Platform) check(r isolation.Report, f findings, profile isolation.Profile) error {
+func (p *Platform) check(r isolation.Report, f findings, profile isolation.Profile, mode netMode) error {
 	err := r.Check(profile)
-	problems := p.reached(f, profile)
+	problems := p.reached(f, profile, mode)
 	if len(problems) == 0 {
 		return err
 	}
@@ -138,7 +149,7 @@ func (p *Platform) validate(ctx context.Context, mode netMode, profile isolation
 		return isolation.Report{}, err
 	}
 	r := p.reportOf(pf, pf.findings, profile)
-	if err := p.check(r, pf.findings, profile); err != nil {
+	if err := p.check(r, pf.findings, profile, pf.mode); err != nil {
 		return r, fmt.Errorf("docker: validate: %w", err)
 	}
 	return r, nil
@@ -411,6 +422,10 @@ func (p *Platform) canaries(ctx context.Context, set objectSet, pf *preflight) (
 			return nil, err
 		}
 		pf.hostNetwork, pf.hostAddress = c.outside, gatewayOf(n)
+		if !pf.hostAddress.IsValid() {
+			pf.findings.add(isolation.NoHost, isolation.Unknown, isolation.ByProbe,
+				"the engine reports no address of its host on the preflight's network, so none was tried")
+		}
 	}
 	_, near, err := p.createNetwork(ctx, networkCreate{
 		Name: c.near, Driver: "bridge", Internal: true, Options: isolatedOptions(), Labels: set.labels,

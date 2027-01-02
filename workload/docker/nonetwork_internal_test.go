@@ -6,6 +6,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -274,6 +276,9 @@ func TestNoNetworkRefusals(t *testing.T) {
 				l.Profile = profile
 				_, err := p.PrepareNoNetwork(t.Context(), l)
 				wantRefused(t, err, tt.want)
+				if err != nil && strings.Contains(err.Error(), "rp_filter") {
+					t.Error("advice about rp_filter without a network:", err)
+				}
 				wantNothingLeft(t, f)
 			}
 		})
@@ -293,7 +298,134 @@ func TestNoNetworkNoHostAddress(t *testing.T) {
 	})
 	_, err := f.platform(t).ValidateNoNetwork(t.Context(), isolation.Profile{})
 	wantRefused(t, err, isolation.NoHost)
+	if msg := err.Error(); !strings.Contains(msg, "no address of its host") || strings.Contains(msg, "rp_filter") {
+		t.Error("the refusal:", msg)
+	}
 	wantNothingLeft(t, f)
+}
+
+// A network that is attached while Start starts the workload is found: by Start
+// itself where no event told of it, and else at the latest by the watch.
+func TestNoNetworkAttachDuringStart(t *testing.T) {
+	t.Parallel()
+	silent := func(_ *fakeEngine, holder *fakeContainer) {
+		delete(holder.networks, "none")
+		holder.networks["bridge"] = "172.17.0.9"
+	}
+	tests := map[string]struct {
+		change func(*fakeEngine, *fakeContainer)
+		silent bool
+	}{
+		"attached": {change: (*fakeEngine).attach},
+		"attached and detached": {change: func(f *fakeEngine, holder *fakeContainer) {
+			f.attach(holder)
+			f.detach(holder)
+		}},
+		"attached without an event": {change: silent, silent: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFake(t)
+			in := prepareOffline(t, f.platform(t, WithCheckInterval(time.Hour)), offlineLaunch("a"))
+			f.locked(func() { f.onStart = func(*fakeContainer) { tt.change(f, f.role("holder", "a", 1)) } })
+			err := in.Start(t.Context())
+			switch {
+			case tt.silent:
+				wantRefused(t, err, isolation.FixedNetwork)
+				wantNothingLeft(t, f)
+			case err == nil:
+				// The event arrived after Start had looked.
+				waitBroken(t, in)
+			}
+		})
+	}
+}
+
+// Start probes again, and what that probe reaches refuses.
+func TestNoNetworkStartProbes(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	in := prepareOffline(t, f.platform(t), offlineLaunch("a"))
+	f.locked(func() { f.reachable["interface-any"] = true })
+	wantRefused(t, in.Start(t.Context()), isolation.NoDirectTCP4)
+	wantNothingLeft(t, f)
+	if len(f.started) > 0 {
+		t.Error("the workload was started")
+	}
+}
+
+// An event breaks a workload without a network also where what is read back
+// says nothing.
+func TestNoNetworkEvents(t *testing.T) {
+	t.Parallel()
+	of := func(action, role string) func(*fakeEngine) {
+		return func(f *fakeEngine) { f.emit("container", action, f.role(role, "a", 1).id, nil) }
+	}
+	tests := map[string]func(*fakeEngine){
+		"the holder died":      of("die", "holder"),
+		"the holder destroyed": of("destroy", "holder"),
+		"the holder paused":    of("pause", "holder"),
+		"the workload's network": func(f *fakeEngine) {
+			f.emit("network", "connect", "bridge-id", map[string]string{"container": f.role("workload", "a", 1).id})
+		},
+	}
+	for name, change := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFake(t)
+			in := prepareOffline(t, f.platform(t, WithCheckInterval(time.Hour)), offlineLaunch("a"))
+			f.locked(func() { change(f) })
+			waitBroken(t, in)
+		})
+	}
+}
+
+// A workload that somebody else started is found without an event.
+func TestNoNetworkStartedElsewhere(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	in := prepareOffline(t, f.platform(t, WithCheckInterval(20*time.Millisecond)), offlineLaunch("a"))
+	f.locked(func() { f.role("workload", "a", 1).status = "running" })
+	waitBroken(t, in)
+	if _, err := in.Wait(t.Context()); err == nil || !strings.Contains(err.Error(), foreignStart) {
+		t.Error(err)
+	}
+}
+
+// What the preflight disproved stays disproved in the report of a workload,
+// also where its own probe shows nothing of it.
+func TestNoNetworkPreflightDisproves(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	p := f.platform(t, WithAcceptReached(isolation.NoHost))
+	profile := isolation.Profile{Waive: map[isolation.Guarantee]string{isolation.NoHost: "the test accepts it"}}
+	f.locked(func() { f.reachable["bound-host"] = true })
+	if _, err := p.ValidateNoNetwork(t.Context(), profile); err != nil {
+		t.Fatal(err)
+	}
+	f.locked(func() { delete(f.reachable, "bound-host") })
+	l := offlineLaunch("a")
+	l.Profile = profile
+	for _, finding := range prepareOffline(t, p, l).Report().Findings {
+		if finding.Guarantee == isolation.NoHost && finding.Level != isolation.Missing {
+			t.Errorf("no_host: %+v", finding)
+		}
+	}
+}
+
+// Both the probe and its control look for an interface.
+func TestNoNetworkInterfaceControl(t *testing.T) {
+	t.Parallel()
+	r, err := newFake(t).platform(t).ValidateNoNetwork(t.Context(), isolation.Profile{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, finding := range r.Findings {
+		if finding.Guarantee == isolation.NoDirectTCP4 && !slices.Contains(finding.Probes, "interface") {
+			t.Errorf("no interface probe with a control: %+v", finding)
+		}
+	}
 }
 
 // The preflight of one mode does not stand for the other.
@@ -389,6 +521,89 @@ func TestFollowLogs(t *testing.T) {
 		if err := l.FollowLogs(t.Context(), &out, &out); !errors.Is(err, ErrTooLarge) || out.String() != "123" {
 			t.Errorf("%q, %v", out.String(), err)
 		}
+		// The stream is closed, although the workload still runs.
+		select {
+		case <-f.followEnded:
+		case <-time.After(10 * time.Second):
+			t.Error("the stream is still open")
+		}
+	})
+	// What the stream did not bring is read after the end of the workload,
+	// whether or not the workload was still seen running.
+	t.Run("output after the stream", func(t *testing.T) {
+		t.Parallel()
+		tests := map[string]struct {
+			endAt   int32  // the inspection before which the workload writes and ends
+			rotated string // what the engine holds then, if it rotated
+			want    string
+			err     error
+		}{
+			"ended at once":              {endAt: 1, want: "line\ntail\n"},
+			"seen running":               {endAt: 2, want: "line\ntail\n"},
+			"rotated, ended at once":     {endAt: 1, rotated: "new", want: "line\n"},
+			"rotated, seen running":      {endAt: 2, rotated: "new", want: "line\n", err: errStream},
+			"other output, seen running": {endAt: 2, rotated: "other output\n", want: "line\n", err: errStream},
+		}
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				f, in, l := follower(t, WithCheckInterval(time.Hour))
+				start(t, f, in, "line\n")
+				var work string
+				f.locked(func() { work = f.role("workload", "a", 1).id })
+				var inspections atomic.Int32
+				f.locked(func() {
+					f.gate = func(call string) {
+						if call != "GET /containers/"+work+"/json" || inspections.Add(1) != tt.endAt {
+							return
+						}
+						f.locked(func() {
+							c := f.containers[work]
+							f.write(c, 1, "tail\n")
+							f.end(c, 0)
+							if tt.rotated != "" {
+								c.output = frame(1, []byte(tt.rotated))
+							}
+						})
+					}
+				})
+				out := &signalWriter{wrote: make(chan struct{}, 1)}
+				result := make(chan error, 1)
+				go func() { result <- l.FollowLogs(t.Context(), out, out) }()
+				<-out.wrote
+				f.locked(func() { close(f.followsCut) })
+				err := <-result
+				if !errors.Is(err, tt.err) || out.String() != tt.want {
+					t.Errorf("%q, %v", out.String(), err)
+				}
+			})
+		}
+	})
+	t.Run("closed while followed", func(t *testing.T) {
+		t.Parallel()
+		f, in, l := follower(t, WithCheckInterval(time.Hour))
+		start(t, f, in, "line\n")
+		var once sync.Once
+		f.locked(func() {
+			work := f.role("workload", "a", 1).id
+			f.gate = func(call string) {
+				if call == "GET /containers/"+work+"/json" {
+					once.Do(func() {
+						if err := in.Close(context.WithoutCancel(t.Context())); err != nil {
+							t.Error(err)
+						}
+					})
+				}
+			}
+		})
+		out := &signalWriter{wrote: make(chan struct{}, 1)}
+		result := make(chan error, 1)
+		go func() { result <- l.FollowLogs(t.Context(), out, out) }()
+		<-out.wrote
+		f.locked(func() { close(f.followsCut) })
+		if err := <-result; !errors.Is(err, ErrState) {
+			t.Error(err)
+		}
 	})
 	// A stream that ends while the workload runs is not all of its output.
 	t.Run("stream ends", func(t *testing.T) {
@@ -441,10 +656,15 @@ func (f *fakeEngine) exit(id string) error {
 	return nil
 }
 
-// signalWriter says that something was written to it.
-type signalWriter struct{ wrote chan struct{} }
+// signalWriter keeps what was written to it and says that something was.
+type signalWriter struct {
+	syncBuffer
+
+	wrote chan struct{}
+}
 
 func (w *signalWriter) Write(p []byte) (int, error) {
+	_, _ = w.syncBuffer.Write(p)
 	select {
 	case w.wrote <- struct{}{}:
 	default:

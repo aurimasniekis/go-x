@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -166,7 +167,7 @@ func (in *instance) start(ctx context.Context) error {
 	f := findings{}
 	f.probed(out)
 	accepted := waivers(in.report)
-	if v := in.p.reached(f, isolation.Profile{Waive: accepted}); len(v) > 0 {
+	if v := in.p.reached(f, isolation.Profile{Waive: accepted}, in.box.mode); len(v) > 0 {
 		return v.refuse(in.pf.engine.String())
 	}
 	for g, shown := range f {
@@ -374,11 +375,13 @@ func (in *instance) kill(ctx context.Context) (int, error) {
 }
 
 // FollowLogs implements [isolation.LogFollower]: it writes the output so far
-// and then what comes, until the workload has ended. It writes at most
+// and then what comes, until the workload has ended, and reads the output once
+// more then, for what the stream did not bring. It writes at most
 // [WithLogLimit] bytes and then returns [ErrTooLarge]. The engine keeps one
 // file of [WithEngineLogSize] for the workload: what it rotated away before it
 // was read is not seen, and nothing says so. It returns [ErrState] before
-// Start and after Close.
+// Start, after Close, and when a Close ends it before it could tell that the
+// output is complete.
 func (in *instance) FollowLogs(ctx context.Context, stdout, stderr io.Writer) error {
 	in.mu.Lock()
 	closed, started := in.closed, in.started
@@ -389,7 +392,18 @@ func (in *instance) FollowLogs(ctx context.Context, stdout, stderr io.Writer) er
 	case !started:
 		return fmt.Errorf("%w: the workload has not been started", ErrState)
 	}
-	return in.p.follow(ctx, in.box.workloadID, stdout, stderr, in.p.logLimit)
+	err := in.p.follow(ctx, in.box.workloadID, stdout, stderr, in.p.logLimit)
+	if err != nil && ctx.Err() == nil && !errors.Is(err, ErrTooLarge) && in.removed() {
+		return fmt.Errorf("%w: the instance was closed while its output was followed: %w", ErrState, err)
+	}
+	return err
+}
+
+// removed reports whether the objects are gone or going.
+func (in *instance) removed() bool {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return in.closing || in.closed
 }
 
 // Logs writes what the workload has written so far.

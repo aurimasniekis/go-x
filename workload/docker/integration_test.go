@@ -994,7 +994,9 @@ func (e *env) find(t *testing.T, role, id string, generation int64) string {
 }
 
 type containerState struct {
-	State struct {
+	ID         string `json:"Id"`
+	HostConfig struct{ NetworkMode string }
+	State      struct {
 		Running  bool
 		ExitCode int
 	}
@@ -1094,13 +1096,16 @@ func (e *env) conformanceFixture(t *testing.T) isolationtest.Fixture {
 			},
 		},
 		WayOut: func(_ context.Context, l isolation.Launch) (bool, error) {
-			out := false
-			for _, role := range []string{"holder", "workload"} {
-				ref := e.find(t, role, l.ID, l.Generation)
-				if ref == "" {
-					return false, errors.New("no " + role)
-				}
-				for name := range e.inspect(t, ref).NetworkSettings.Networks {
+			holder, work := e.find(t, "holder", l.ID, l.Generation), e.find(t, "workload", l.ID, l.Generation)
+			if holder == "" || work == "" {
+				return false, errors.New("no containers")
+			}
+			h, w := e.inspect(t, holder), e.inspect(t, work)
+			// In another namespace than the holder's the workload would have
+			// what that has.
+			out := w.HostConfig.NetworkMode != "container:"+h.ID
+			for _, c := range []containerState{h, w} {
+				for name := range c.NetworkSettings.Networks {
 					out = out || name != "none"
 				}
 			}

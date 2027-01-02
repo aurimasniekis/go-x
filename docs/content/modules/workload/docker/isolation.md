@@ -53,8 +53,10 @@ holder's namespace, and a volume if something is mounted.
 1. The preflight, cached apart from the one with a gateway: the listeners and
    their controls as above. The probe in the holder's namespace must reach
    none of them, find no route, and find no interface besides the loopback,
-   which the control finds. The host address it tries is that of an ordinary
-   network that the preflight makes.
+   which the control finds. The host address it tries is the gateway of an
+   ordinary network that the preflight makes, and names: Engine 28 does not
+   report one that it chose itself. Where the engine reports none,
+   `network.no_host` is unknown and the launch is refused.
 2. `PrepareNoNetwork` creates the objects, runs the same targets from the
    holder's namespace, starts watching and reads back.
 3. `Start` reads back and probes again, starts the workload and looks at the
@@ -212,8 +214,13 @@ address, and nothing has to be waived.
 - CPU and disk are not limited.
 - `Logs` and each `FollowLogs` write at most `WithLogLimit` bytes. The engine
   keeps one file of `WithEngineLogSize`: what is rotated away is gone, also for
-  a follower that was behind, and nothing says so. `FollowLogs` returns an
-  error, not nil, when the engine ends the output while the workload still runs
-  or cannot say whether it does.
+  a follower that was behind, and nothing says so.
+- The engine can end a followed log before the workload has ended. So
+  `FollowLogs` reads the output once more after the end and writes what the
+  stream did not bring. It returns an error when the workload still runs, when
+  the engine cannot say whether it does or cannot give the output again, and
+  when it was seen running after the stream ended and the engine has rotated
+  away what was read. Output that was rotated away where the workload had ended
+  already is not noticed.
 - Without a network the output, the exit code and timing still leave the
   workload, and the kernel is shared.

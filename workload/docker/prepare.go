@@ -210,7 +210,7 @@ func (p *Platform) prepare(
 		return nil, err
 	}
 	// What the engine cannot give is refused before anything is created.
-	if err := p.check(p.reportOf(pf, pf.findings, l.Profile), pf.findings, l.Profile); err != nil {
+	if err := p.check(p.reportOf(pf, pf.findings, l.Profile), pf.findings, l.Profile, mode); err != nil {
 		return nil, fmt.Errorf("docker: preflight: %w", err)
 	}
 	set := p.objects(key)
@@ -285,7 +285,7 @@ func (p *Platform) prepare(
 	f.worsen(pf.findings)
 	in.report = p.reportOf(pf, f, l.Profile)
 	in.report.NoNetwork = offline
-	if err := p.check(in.report, f, l.Profile); err != nil {
+	if err := p.check(in.report, f, l.Profile, mode); err != nil {
 		return nil, fmt.Errorf("docker: prepare: %w", err)
 	}
 	// What was reached and is still here has been accepted.

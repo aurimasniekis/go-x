@@ -143,7 +143,9 @@ func fakeFixture(t *testing.T) isolationtest.Fixture {
 			if holder == nil || work == nil {
 				return false, errors.New("no containers")
 			}
-			out := false
+			// In another namespace than the holder's the workload would have
+			// what that has.
+			out := work.spec.HostConfig.NetworkMode != "container:"+holder.id
 			for _, c := range []*fakeContainer{holder, work} {
 				for name := range c.networks {
 					out = out || name != "none"
