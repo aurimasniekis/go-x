@@ -103,8 +103,10 @@ What changes, and what can break:
   `127.0.0.1`. A program that refuses a loopback address for a remote name, or
   binds all addresses on one of those ports, does not work.
 - `Launch.Subnet` is refused.
-- One more container runs for each workload. The pipe is limited to 256 MiB of
-  memory where the engine can limit memory.
+- One more container runs for each workload. The pipe is limited to 512 MiB of
+  memory where the engine can limit memory. A workload that leaves many large
+  downloads unread can take it there: it then loses its access and is stopped.
+  See [isolation](docs/isolation.md).
 - The workload's namespace allows every user to bind ports below 1024
   (`net.ipv4.ip_unprivileged_port_start=0`), which the relay needs.
 
@@ -183,7 +185,9 @@ a gateway. The table is of workloads with a gateway and without
 | Without a network, rootful Engine 28.0.4, amd64 | verified | CI, 2027-01-02: the integration suite on a hosted runner |
 | Without a network, rootful Engine 29.10.2, amd64, in a container | verified | CI, 2027-01-02: the try of the engine's host with `rp_filter` 0 only |
 | Without a network, every other engine | implemented but unverified | not run in CI |
-| With `WithSocketRelay`, every engine | implemented but unverified | the integration suite has the tests; this release records no run of them |
+| With `WithSocketRelay`, rootful Engine 28.0.4, amd64 | verified | CI, 2027-01-02: the integration suite on a hosted runner |
+| With `WithSocketRelay`, rootful Engine 29.10.2, amd64, in a container | verified | CI, 2027-01-02: the try of the engine's host with `rp_filter` 0 and a killed daemon without live-restore only |
+| With `WithSocketRelay`, every other engine, rootless ones among them | implemented but unverified | not run in CI |
 
 The runs in CI are on rootful engines with seccomp and, on the hosted runner,
 AppArmor. SELinux has not run: whether an enforcing engine lets the relay and

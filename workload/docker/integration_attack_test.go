@@ -49,9 +49,35 @@ func TestMain(m *testing.M) {
 		bound(targets)
 	case "ports":
 		ports(targets)
+	case "stall":
+		stall(targets)
 	case "nothing":
 	default:
 		os.Exit(m.Run())
+	}
+}
+
+// stall asks as many times as its target says for an answer without an end,
+// through the relay on the loopback, and reads none of it.
+func stall(targets []string) {
+	count, _ := strconv.Atoi(targets[0])
+	d := net.Dialer{Timeout: 10 * time.Second}
+	held := make([]net.Conn, 0, count)
+	for range count {
+		c, err := d.DialContext(context.Background(), "tcp", "127.0.0.1:80")
+		if err == nil {
+			_, err = c.Write([]byte("GET /flood HTTP/1.1\r\nHost: upstream.test\r\n\r\n"))
+		}
+		if err != nil {
+			fmt.Println("FAILED", len(held), err)
+			break
+		}
+		held = append(held, c)
+	}
+	fmt.Println("STALLED", len(held))
+	time.Sleep(time.Minute)
+	for _, c := range held {
+		_ = c.Close()
 	}
 }
 
@@ -593,6 +619,31 @@ func hostAddresses(t *testing.T) []netip.Addr {
 	for _, a := range all {
 		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().IsGlobalUnicast() {
 			out = append(out, p.Addr())
+		}
+	}
+	return out
+}
+
+// lastingAddresses are the addresses of this host without those of bridges that
+// are made while it runs: a test that runs beside others may not count on one
+// that another test removes. The default network's bridge is not one of them.
+func lastingAddresses(t *testing.T) []netip.Addr {
+	t.Helper()
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []netip.Addr
+	for _, i := range interfaces {
+		if strings.HasPrefix(i.Name, "br-") {
+			continue
+		}
+		// One that is gone by now has no addresses.
+		addresses, _ := i.Addrs()
+		for _, a := range addresses {
+			if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().IsGlobalUnicast() {
+				out = append(out, p.Addr())
+			}
 		}
 	}
 	return out

@@ -16,6 +16,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -155,6 +157,51 @@ func lose(t *testing.T, e *env, role string) {
 	}
 	if got := get("after"); upstream.count("/after") != 0 || strings.Contains(got, "reached") {
 		t.Errorf("there is still a way to the gateway: %s", got)
+	}
+}
+
+// stalledDownloads is how many answers TestIntegrationSocketRelayStalled leaves
+// unread.
+const stalledDownloads = 256
+
+// Many downloads that are not read fill the buffers of the pipe. Their memory is
+// logged, and stays within the pipe's limit.
+func TestIntegrationSocketRelayStalled(t *testing.T) {
+	t.Parallel()
+	e := newSocketEnv(t)
+	l := e.attackLaunch(t, "stalled", "stall", []string{strconv.Itoa(stalledDownloads)})
+	in, err := e.platform(t).Prepare(t.Context(), l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = in.Close(context.Background()) })
+	if err := in.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	pipe := e.find(t, "pipe", "stalled", 1)
+	waitFor(t, "the downloads", func() bool { return e.gateway.upstream.count("/flood") == stalledDownloads })
+	// The buffers fill for a while after the last request.
+	for range 5 {
+		time.Sleep(time.Second)
+		var stats struct {
+			Memory struct {
+				Usage uint64
+				Limit uint64
+				Stats map[string]uint64
+			} `json:"memory_stats"`
+		}
+		e.proxy.call(t, http.MethodGet, "/containers/"+pipe+"/stats", url.Values{"stream": {"0"}, "one-shot": {"1"}}, nil, &stats)
+		m := stats.Memory
+		t.Logf("pipe with %d stalled downloads: %d MiB of %d MiB, of which sockets %d MiB and its own %d MiB",
+			stalledDownloads, m.Usage>>20, m.Limit>>20, m.Stats["sock"]>>20, m.Stats["anon"]>>20)
+	}
+	if !e.inspect(t, pipe).State.Running {
+		t.Error("the pipe ended")
+	}
+	select {
+	case <-in.Broken():
+		t.Error("broken")
+	default:
 	}
 }
 

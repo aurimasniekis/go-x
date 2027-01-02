@@ -276,7 +276,7 @@ func TestSocketRelayRefusals(t *testing.T) {
 			c.HostConfig.Memory = 1 << 20
 		}), isolation.FailsClosed},
 		"relay with a network": {container("relay", func(c *containerInspect) {
-			c.NetworkSettings.Networks["other"] = c.NetworkSettings.Networks["other"]
+			c.NetworkSettings.Networks["other"] = c.NetworkSettings.Networks[""]
 		}), isolation.ArrivalIdentity},
 		"relay with a writable configuration": {container("relay", func(c *containerInspect) {
 			c.Mounts[0].RW = true

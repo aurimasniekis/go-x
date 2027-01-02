@@ -76,10 +76,20 @@ Because the holder has no interface, `network.no_host` is enforced and no
 waiver is needed. The engine does not prevent a later attach, exactly as
 [below](#without-a-network).
 
-The pipe keeps buffers for every connection, about 68 MiB at its default limit
-of connections. It is limited to 256 MiB, without more swap where the engine
-limits swap. Where the engine cannot limit memory, it has no limit and the
-preflight logs a warning.
+The pipe is limited to 512 MiB, without more swap where the engine limits swap.
+Where the engine cannot limit memory, it has no limit and the preflight logs a
+warning.
+
+A download that the workload does not read stays in the pipe: 64 KiB of its
+buffers, the send buffer of the Unix socket (`net.core.wmem_default` of the
+engine's host, 208 KiB on Linux) and what waits in its TCP socket. At the pipe's
+limit of 1088 connections that is about 430 MiB while each TCP receive window is
+128 KiB. A window that grew before the workload stopped reading holds more, up
+to `net.ipv4.tcp_rmem` of the host, often several MiB. The platform bounds
+neither setting, so a workload that stalls many large downloads can take its
+pipe to the limit. The kernel then holds back data or ends the pipe. An ended
+pipe breaks the workload, which loses its access and is stopped; the pipes of
+other workloads have their own limits.
 
 ## Without a network
 
@@ -225,10 +235,12 @@ address of the host not at all, the try is made without a control. A running
 workload is broken by attaching a network in two steps.
 
 The suite runs these again with `WithSocketRelay`, with the zero profile. The
-workload also tries the neighbor's pipe, what is on the uplink, the gateway and
-the socket, which are reached from where they are meant to be. A pipe and a
+workload also tries what is on the uplink, the gateway and the socket, which are
+reached from where they are meant to be, and the address of the neighbor's pipe.
+Nothing listens there, so that attempt has no such control. A pipe and a
 relay are each killed during a transfer, which is cut, and the gateway is then
-out of reach from the workload's namespace.
+out of reach from the workload's namespace. 256 downloads are left unread, and
+the pipe's memory is logged.
 
 With a rootful engine the suite also starts an engine of its own, in a
 container, whose containers have no AppArmor profile, with `rp_filter` 0. There it kills the daemon

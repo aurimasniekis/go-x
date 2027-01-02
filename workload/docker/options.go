@@ -162,7 +162,7 @@ func WithUplinkNetwork(name string) Option {
 // With it no network and no subnet is made for a workload, Launch.Subnet is
 // refused with [ErrInvalidLaunch], and network.no_host is enforced without a
 // waiver. The relay's ports on 127.0.0.1 are taken for the workload: the
-// launch's ports and 53. The names that the gateway allows have to resolve to
+// launch's ports and, with Launch.DNS, 53. The names that the gateway allows have to resolve to
 // 127.0.0.1, which is what a gateway that answers with the address a query
 // arrived at does.
 //

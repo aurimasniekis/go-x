@@ -606,6 +606,8 @@ func newUpstream(t *testing.T) *upstream {
 		switch r.URL.Path {
 		case "/stream":
 			u.stream(w, r)
+		case "/flood":
+			flood(w)
 		case "/repo.git/info/refs":
 			_, _ = io.WriteString(w, strings.Repeat("a1", 20)+"\trefs/heads/main\n")
 		case "/repo.git/HEAD":
@@ -638,6 +640,20 @@ func (u *upstream) stream(w http.ResponseWriter, r *http.Request) {
 		case <-end:
 			return
 		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// flood writes as fast as the client reads, until it is gone, and at most a
+// minute.
+func flood(w http.ResponseWriter) {
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Minute)); err != nil {
+		return
+	}
+	chunk := make([]byte, 64<<10)
+	for {
+		if _, err := w.Write(chunk); err != nil {
+			return
 		}
 	}
 }
@@ -1375,7 +1391,7 @@ func TestIntegrationNoNetwork(t *testing.T) {
 	}
 
 	host := newHostListener(t)
-	targets := targetsFor(host.port, append(hostAddresses(t), e.bridgeIP)...)
+	targets := targetsFor(host.port, append(lastingAddresses(t), e.bridgeIP)...)
 	// An ordinary container does not reach every address of every host, such
 	// as one of another bridge; those are tried without a control below.
 	reachable := e.container(t, "bridge", "attack", targets...).wait(t, "DONE")
