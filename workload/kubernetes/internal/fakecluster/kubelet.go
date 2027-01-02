@@ -19,7 +19,7 @@ import (
 	"github.com/aurimasniekis/go-x/workload/kubernetes/internal/gate"
 )
 
-const tick = 2 * time.Millisecond
+const tick = 10 * time.Millisecond
 
 type kubelet struct {
 	stop      context.CancelFunc

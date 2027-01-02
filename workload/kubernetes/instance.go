@@ -289,7 +289,11 @@ func (in *instance) watch(ctx context.Context) {
 		default:
 			in.p.log.Warn("kubernetes: check failed", "workload", in.gen.id, "error", v.unknown)
 		}
-		wait := min(in.p.interval, in.p.lostAfter-in.p.clock.Now().Sub(good))
+		// A third of what is left at most, so that the next check has the rest
+		// to answer in: one that started when the time is up would break a
+		// healthy workload.
+		left = in.p.lostAfter - in.p.clock.Now().Sub(good)
+		wait := max(min(in.p.interval, left/3), min(in.p.poll, left))
 		select {
 		case <-in.poke:
 		case <-in.p.clock.After(wait):

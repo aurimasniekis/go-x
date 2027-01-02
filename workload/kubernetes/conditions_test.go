@@ -118,13 +118,13 @@ func smallRange(tb testing.TB, e *env) *kubernetes.Platform {
 		Namespace: "gw", Selector: map[string]string{"app": "gateway"},
 		FirstPort: firstPort, LastPort: firstPort + 2, ClosedPort: 9999, Controller: e.gw,
 	}, kubernetes.Namespaces{Workload: "work", Control: "ctl"}, e.network, "example.com/podgate:v1",
-		kubernetes.WithGatewayIngress(), kubernetes.WithCanary(canary), kubernetes.WithCallTimeout(time.Second),
+		kubernetes.WithGatewayIngress(), kubernetes.WithCanary(canary), kubernetes.WithCallTimeout(10*time.Second),
 		kubernetes.WithNodeCanary(5111),
-		kubernetes.WithStopTimeout(time.Second), kubernetes.WithGateTimeout(3*time.Second))
+		kubernetes.WithStopTimeout(time.Second), kubernetes.WithGateTimeout(30*time.Second))
 	if err != nil {
 		tb.Fatal(err)
 	}
-	kubernetes.SetPoll(p, 3*time.Millisecond)
+	kubernetes.SetPoll(p, testPoll)
 	return p
 }
 
@@ -408,12 +408,12 @@ func withoutGuard(tb testing.TB, e *env) *kubernetes.Platform {
 		Namespace: "gw", Selector: map[string]string{"app": "gateway"},
 		FirstPort: firstPort, LastPort: lastPort, ClosedPort: 9999, Controller: e.gw,
 	}, kubernetes.Namespaces{Workload: "work", Control: "ctl"}, e.network, "example.com/podgate:v1",
-		kubernetes.WithCanary(canary), kubernetes.WithGateTimeout(500*time.Millisecond), kubernetes.WithNodeCanary(5111),
-		kubernetes.WithCallTimeout(time.Second))
+		kubernetes.WithCanary(canary), kubernetes.WithGateTimeout(5*time.Second), kubernetes.WithNodeCanary(5111),
+		kubernetes.WithCallTimeout(10*time.Second))
 	if err != nil {
 		tb.Fatal(err)
 	}
-	kubernetes.SetPoll(p, 3*time.Millisecond)
+	kubernetes.SetPoll(p, testPoll)
 	return p
 }
 
@@ -685,7 +685,7 @@ func TestCondition7ReadBack(t *testing.T) {
 	})
 	t.Run("the closed port", func(t *testing.T) {
 		t.Parallel()
-		e := newEnv(t, kubernetes.WithGateTimeout(500*time.Millisecond))
+		e := newEnv(t, kubernetes.WithGateTimeout(5*time.Second))
 		l := launch("a")
 		// The egress policy is wider than it reads: the closed port answers
 		// the workload.

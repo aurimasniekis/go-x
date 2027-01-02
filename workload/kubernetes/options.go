@@ -85,8 +85,8 @@ func positive(name string, d time.Duration, set func(*config)) Option {
 }
 
 // WithCheckInterval sets how often the policies, settings and the Pod of a
-// workload are read again, besides watching them. Default
-// [DefaultCheckInterval].
+// workload are read again, besides watching them. Checks are never further
+// apart than a third of [WithLostAfter]. Default [DefaultCheckInterval], 10s.
 func WithCheckInterval(d time.Duration) Option {
 	return positive("check interval", d, func(c *config) { c.interval = d })
 }
@@ -116,8 +116,10 @@ func WithCallTimeout(d time.Duration) Option {
 }
 
 // WithLostAfter sets how long a workload may go without a complete check,
-// such as while the API server cannot be reached, before it counts as broken.
-// Default [DefaultLostAfter].
+// such as while the API server cannot be reached, before it counts as broken:
+// the most it takes to notice that the isolation can no longer be confirmed. A
+// check has at least two thirds of it to answer, so a short value breaks
+// healthy workloads of a slow API server. Default [DefaultLostAfter], 30s.
 func WithLostAfter(d time.Duration) Option {
 	return positive("lost after", d, func(c *config) { c.lostAfter = d })
 }

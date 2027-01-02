@@ -76,6 +76,12 @@ once: `Broken` is closed, the gateway detaches and the Pod is deleted. A check
 that cannot be done, such as with the API server gone, breaks it after
 `WithLostAfter`.
 
+By default the checks are 10 seconds apart and a workload is broken after 30
+seconds without a complete one, so a check has 20 seconds or more to answer.
+Each call of the API server may take 30 seconds (`WithCallTimeout`), and the
+start gate 2 minutes (`WithGateTimeout`). Shorten `WithLostAfter` only for an
+API server that answers quickly.
+
 ## Limits
 
 - Between a change that widens access and its discovery the workload has that

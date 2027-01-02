@@ -182,7 +182,7 @@ func TestConformance(t *testing.T) {
 			Visible: func(_ context.Context, id string, generation int64) ([]string, error) {
 				return e.visible(id, generation)
 			},
-			Timeout: 20 * time.Second,
+			Timeout: time.Minute,
 		}
 	})
 }

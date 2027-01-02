@@ -58,11 +58,11 @@ func hostControl(t *testing.T, e *env, opts ...kubernetes.Option) (*kubernetes.P
 	}, kubernetes.Namespaces{Workload: "work", Control: "ctl"}, e.network, "example.com/podgate:v1",
 		append([]kubernetes.Option{
 			kubernetes.WithGatewayIngress(), kubernetes.WithCanary(canary), kubernetes.WithHostControl("host"),
-			kubernetes.WithGateTimeout(3 * time.Second), kubernetes.WithCallTimeout(3 * time.Second),
+			kubernetes.WithGateTimeout(30 * time.Second), kubernetes.WithCallTimeout(10 * time.Second),
 			kubernetes.WithStopTimeout(time.Second),
 		}, opts...)...)
 	if err == nil {
-		kubernetes.SetPoll(p, 3*time.Millisecond)
+		kubernetes.SetPoll(p, testPoll)
 	}
 	return p, err
 }
@@ -104,7 +104,7 @@ func TestHostControlCanary(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, want := range []string{
-			`"hostNetwork":true`, `"nodeName":"n1"`, `"activeDeadlineSeconds":7`, `"automountServiceAccountToken":false`,
+			`"hostNetwork":true`, `"nodeName":"n1"`, `"activeDeadlineSeconds":41`, `"automountServiceAccountToken":false`,
 			`"readOnlyRootFilesystem":true`, `"runAsNonRoot":true`, `"drop":["ALL"]`, `"--listen","172.18.0.2"`,
 		} {
 			if !strings.Contains(string(data), want) {
@@ -151,7 +151,7 @@ func TestNoNodeCanary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kubernetes.SetPoll(p, 3*time.Millisecond)
+	kubernetes.SetPoll(p, testPoll)
 	report, err := p.Validate(t.Context(), profile())
 	f := finding(t, report, isolation.NoHost)
 	if !errors.Is(err, isolation.ErrRefused) || f.Level != isolation.Partial ||

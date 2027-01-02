@@ -42,7 +42,7 @@ func TestLatePolicy(t *testing.T) {
 	})
 	t.Run("never arrives", func(t *testing.T) {
 		t.Parallel()
-		e := newEnv(t, kubernetes.WithGateTimeout(200*time.Millisecond))
+		e := newEnv(t, kubernetes.WithGateTimeout(5*time.Second))
 		enforce(e.c, false)
 		l := launch("a")
 		_, err := e.platform.Prepare(t.Context(), l)
@@ -61,7 +61,7 @@ func TestLatePolicy(t *testing.T) {
 	})
 	t.Run("lost between prepare and start", func(t *testing.T) {
 		t.Parallel()
-		e := newEnv(t, kubernetes.WithGateTimeout(500*time.Millisecond))
+		e := newEnv(t, kubernetes.WithGateTimeout(5*time.Second))
 		l := launch("a")
 		in := e.prepare(t, l)
 		enforce(e.c, false)
@@ -102,7 +102,7 @@ func TestAPIUnreachable(t *testing.T) {
 	t.Parallel()
 	t.Run("for a moment", func(t *testing.T) {
 		t.Parallel()
-		e := newEnv(t, kubernetes.WithLostAfter(3*time.Second))
+		e := newEnv(t, kubernetes.WithLostAfter(6*time.Second))
 		in := e.running(t, launch("a"))
 		offline(e.c, true)
 		select {
@@ -114,12 +114,24 @@ func TestAPIUnreachable(t *testing.T) {
 		select {
 		case <-in.Broken():
 			t.Fatal("broken after the server was back")
-		case <-time.After(3500 * time.Millisecond):
+		case <-time.After(6500 * time.Millisecond):
 		}
+	})
+	t.Run("an interval longer than lost after", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t, kubernetes.WithCheckInterval(time.Hour), kubernetes.WithLostAfter(12*time.Second))
+		in := e.running(t, launch("a"))
+		select {
+		case <-in.Broken():
+			t.Fatal("a healthy workload broke")
+		case <-time.After(14 * time.Second):
+		}
+		offline(e.c, true)
+		broken(t, in)
 	})
 	t.Run("for too long", func(t *testing.T) {
 		t.Parallel()
-		e := newEnv(t, kubernetes.WithCallTimeout(200*time.Millisecond))
+		e := newEnv(t, kubernetes.WithCallTimeout(2*time.Second))
 		in := e.running(t, launch("a"))
 		offline(e.c, true)
 		broken(t, in)
@@ -273,7 +285,7 @@ func TestCallerCode(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			for _, what := range []string{"attach", "admit"} {
-				e := newEnv(t, kubernetes.WithCallTimeout(300*time.Millisecond))
+				e := newEnv(t, kubernetes.WithCallTimeout(3*time.Second))
 				e.gw.failing(what, f)
 				if _, err := e.platform.Prepare(t.Context(), launch("a")); !errors.Is(err, kubernetes.ErrCaller) {
 					t.Errorf("%s: Prepare = %v", what, err)
@@ -282,7 +294,7 @@ func TestCallerCode(t *testing.T) {
 					t.Errorf("%s: left %v", what, left)
 				}
 			}
-			e := newEnv(t, kubernetes.WithCallTimeout(300*time.Millisecond))
+			e := newEnv(t, kubernetes.WithCallTimeout(3*time.Second))
 			in := e.running(t, launch("a"))
 			e.gw.failing("detach", f)
 			if err := in.Close(t.Context()); !errors.Is(err, kubernetes.ErrCaller) {
@@ -291,7 +303,7 @@ func TestCallerCode(t *testing.T) {
 			if pods := e.c.Paths("/work/pods/"); len(pods) != 0 {
 				t.Errorf("the Pod stays: %v", pods)
 			}
-			n, err := platformOn(t, e.c, e.gw, e.network, kubernetes.WithCallTimeout(300*time.Millisecond)).
+			n, err := platformOn(t, e.c, e.gw, e.network, kubernetes.WithCallTimeout(3*time.Second)).
 				Sweep(t.Context(), func(string, int64) bool { panic("keep") })
 			if n != 0 || !errors.Is(err, kubernetes.ErrCaller) || len(e.leftovers()) == 0 {
 				t.Errorf("Sweep with a keep that panics = %d, %v", n, err)

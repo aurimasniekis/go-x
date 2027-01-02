@@ -118,14 +118,20 @@ func newNetwork(tb testing.TB, c *fakecluster.Cluster) *calico.Network {
 	return n
 }
 
+// testPoll is how often a test's platform looks at a Pod: often enough to be
+// quick, and not so often that many clusters starve each other on one CPU.
+const testPoll = 20 * time.Millisecond
+
 // platformOn builds a platform as a program would after it started.
 func platformOn(tb testing.TB, c *fakecluster.Cluster, gw kubernetes.Controller, n kubernetes.Network, opts ...kubernetes.Option) *kubernetes.Platform {
 	tb.Helper()
 	all := append([]kubernetes.Option{
-		kubernetes.WithCheckInterval(20 * time.Millisecond),
-		kubernetes.WithLostAfter(400 * time.Millisecond),
-		kubernetes.WithCallTimeout(3 * time.Second),
-		kubernetes.WithGateTimeout(3 * time.Second),
+		// Generous, for a slow and loaded runner: a check that takes longer
+		// than "lost after" breaks the workload.
+		kubernetes.WithCheckInterval(200 * time.Millisecond),
+		kubernetes.WithLostAfter(20 * time.Second),
+		kubernetes.WithCallTimeout(10 * time.Second),
+		kubernetes.WithGateTimeout(30 * time.Second),
 		kubernetes.WithStopTimeout(time.Second),
 		kubernetes.WithCanary(canary),
 		kubernetes.WithGatewayIngress(),
@@ -138,7 +144,7 @@ func platformOn(tb testing.TB, c *fakecluster.Cluster, gw kubernetes.Controller,
 	if err != nil {
 		tb.Fatal(err)
 	}
-	kubernetes.SetPoll(p, 3*time.Millisecond)
+	kubernetes.SetPoll(p, testPoll)
 	return p
 }
 
@@ -220,14 +226,14 @@ func broken(tb testing.TB, in isolation.Instance) {
 	tb.Helper()
 	select {
 	case <-in.Broken():
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		tb.Fatal("Broken was not closed")
 	}
 }
 
 func waitFor(tb testing.TB, in isolation.Instance) (int, error) {
 	tb.Helper()
-	ctx, cancel := context.WithTimeout(tb.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(tb.Context(), 30*time.Second)
 	defer cancel()
 	return in.Wait(ctx)
 }
