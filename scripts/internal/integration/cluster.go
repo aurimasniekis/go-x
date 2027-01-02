@@ -345,6 +345,11 @@ nodes:
 `
 }
 
+// onWorkers is a patch that keeps a Deployment off the control plane node.
+const onWorkers = `{"spec":{"template":{"spec":{"affinity":{"nodeAffinity":{` +
+	`"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[` +
+	`{"matchExpressions":[{"key":"node-role.kubernetes.io/control-plane","operator":"DoesNotExist"}]}]}}}}}}}`
+
 // calicoManifest turns the released manifest into the cluster's: dual-stack,
 // defaultEndpointToHostAction Drop, the dataplane, and every image by digest.
 func calicoManifest(manifest, dataplane string, images map[string]string) (string, error) {
@@ -460,6 +465,15 @@ func (c *cluster) start(ctx context.Context) ([]string, error) {
 	steps = append(steps,
 		[]string{"-n", "kube-system", "rollout", "status", "daemonset/calico-node", "--timeout=400s"},
 		[]string{"wait", "--for=condition=Ready", "nodes", "--all", "--timeout=200s"},
+	)
+	if c.dataplane == EBPF {
+		// With eBPF and Drop, a Pod on the control plane node does not reach
+		// the API server on that node, and those that need it never get ready.
+		for _, name := range []string{"coredns", "calico-kube-controllers"} {
+			steps = append(steps, []string{"-n", "kube-system", "patch", "deployment", name, "--type=merge", "-p", onWorkers})
+		}
+	}
+	steps = append(steps,
 		[]string{"-n", "kube-system", "rollout", "status", "deployment/calico-kube-controllers", "--timeout=200s"},
 		[]string{"-n", "kube-system", "rollout", "status", "deployment/coredns", "--timeout=200s"},
 	)
