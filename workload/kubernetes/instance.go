@@ -412,7 +412,8 @@ func (in *instance) check(ctx context.Context) verdict {
 		}
 		return v
 	case released && s.Running == nil && got.Status.Phase == "Failed" && got.Status.evictedByKubelet():
-		// Ended by its kubelet for another reason than an eviction.
+		// Ended by its kubelet without the reason "Evicted": a preemption by
+		// the kubelet or the shutdown of its node.
 		return verdict{ended: true, code: killedCode, err: ErrEvicted}
 	case got.Status.Phase == "Failed" || got.Status.Phase == "Succeeded":
 		return verdict{broken: "the Pod ended without the workload: " + kube.Clean(got.Status.Reason)}

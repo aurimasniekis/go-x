@@ -363,6 +363,34 @@ func TestInvalidLaunch(t *testing.T) {
 	}
 }
 
+// An empty list of ports is not the default: it is refused before anything is
+// created, and nil still means 80 and 443.
+func TestEmptyPorts(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	l := launch("a")
+	l.Ports = []uint16{}
+	if _, err := e.platform.Prepare(t.Context(), l); !errors.Is(err, kubernetes.ErrInvalidLaunch) {
+		t.Fatalf("Prepare with no port = %v", err)
+	}
+	if left := e.leftovers(); len(left) != 0 {
+		t.Errorf("left: %v", left)
+	}
+	l.Ports = nil
+	e.prepare(t, l)
+	attached, _ := e.gw.attachment("a/1")
+	var ports []uint16
+	for _, forward := range attached.Ports {
+		if !forward.UDP {
+			ports = append(ports, forward.Service)
+		}
+	}
+	slices.Sort(ports)
+	if !slices.Equal(ports, []uint16{53, 80, 443}) {
+		t.Errorf("ports of a nil list = %v", ports)
+	}
+}
+
 func TestInvalidOptions(t *testing.T) {
 	t.Parallel()
 	good := kubernetes.Gateway{

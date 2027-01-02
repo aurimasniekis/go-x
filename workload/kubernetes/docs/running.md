@@ -92,6 +92,7 @@ The gateway is the application's: ordinary Pods, without another source NAT
 between them and the workloads. Each workload generation gets a Service of its
 own in the gateway's namespace, which maps the ports the workload uses (80 and
 443 by default, and 53 for DNS) to target ports that only this generation has.
+A `Launch.Ports` that is empty but not nil is refused.
 The gateway:
 
 1. listens on the target ports when `Controller.Attach` is called;
@@ -225,7 +226,7 @@ workload namespace and the gateway's allowance for the control namespace.
 | `ErrExists` | objects of this generation exist; they are left alone |
 | `ErrNoPorts` | the port range is used up |
 | `ErrCaller` | a function of yours failed, panicked or did not return in time |
-| `ErrEvicted` (from `Wait`) | the cluster evicted the Pod |
+| `ErrEvicted` (from `Wait`) | the Pod was evicted, preempted by its kubelet, or its node shut down |
 | `isolation.ErrBroken` (from `Wait`) | the isolation was lost or could not be confirmed |
 | `isolation.ErrStopUnconfirmed` | nothing shows that the container stopped, for example because someone else deleted the Pod |
 | `*APIError` | the API server refused a request |

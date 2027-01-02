@@ -29,8 +29,9 @@ var (
 	// ErrInvalidRules is returned by a [Network] for rules it cannot apply,
 	// such as ones that name a Service port.
 	ErrInvalidRules = errors.New("kubernetes: invalid rules")
-	// ErrEvicted is returned by Wait for a workload whose Pod the cluster
-	// evicted.
+	// ErrEvicted is returned by Wait for a workload whose Pod the cluster ended
+	// from outside: an eviction, a preemption by the kubelet or the shutdown of
+	// its node.
 	ErrEvicted = errors.New("kubernetes: the Pod was evicted")
 	// ErrCaller reports that code of the caller, such as a [Controller]
 	// method, failed, panicked or did not return in time.

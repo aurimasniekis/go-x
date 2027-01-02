@@ -68,11 +68,15 @@ func literals(list []string) []string {
 
 // plan checks a Launch and reads its injected files. It creates nothing.
 func (p *Platform) plan(ctx context.Context, l isolation.Launch) (*plan, error) {
+	// The profile is copied as a whole, so that a field isolation.Profile gains
+	// later is not lost here, and then what the caller could still change is
+	// cloned.
+	profile := l.Profile
+	profile.Waive = maps.Clone(l.Profile.Waive)
+	profile.AllowStates = slices.Clone(l.Profile.AllowStates)
 	w := &plan{
 		image: l.Image, target: isolation.Target{OS: "linux", Arch: "amd64"}, workDir: l.WorkDir,
-		readOnly: l.ReadOnly, dns: l.DNS, profile: isolation.Profile{
-			Waive: maps.Clone(l.Profile.Waive), AllowStates: slices.Clone(l.Profile.AllowStates),
-		},
+		readOnly: l.ReadOnly, dns: l.DNS, profile: profile,
 	}
 	switch {
 	case l.Image == "":
@@ -137,8 +141,11 @@ func (p *Platform) plan(ctx context.Context, l isolation.Launch) (*plan, error) 
 }
 
 func (p *Platform) planPorts(w *plan, ports []uint16) error {
-	if len(ports) == 0 {
+	switch {
+	case ports == nil:
 		ports = []uint16{80, 443}
+	case len(ports) == 0:
+		return invalid("an empty list of ports; nil means 80 and 443")
 	}
 	ports = slices.Clone(ports)
 	slices.Sort(ports)
