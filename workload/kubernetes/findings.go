@@ -205,7 +205,8 @@ func detail(list []string) string {
 // ignored are the targets whose guarantee the profile waives.
 func ignored(in gate.Input, profile isolation.Profile) []string {
 	var names []string
-	for _, t := range in.Prohibited {
+	for i := range in.Prohibited {
+		t := &in.Prohibited[i]
 		if _, ok := profile.Waive[t.Guarantee]; ok {
 			names = append(names, t.Name)
 		}

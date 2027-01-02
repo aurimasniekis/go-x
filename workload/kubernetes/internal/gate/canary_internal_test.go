@@ -40,42 +40,40 @@ func listen(t *testing.T, value string) string {
 	return l.Listening[0]
 }
 
-// A canary answers its value and nothing else, with less than it was sent.
-func TestCanaryAnswersOnlyItsValue(t *testing.T) {
-	t.Parallel()
-	at := listen(t, "the-value-of-this-start")
-	if got := ask(t.Context(), at, "the-value-of-this-start", 2*time.Second); got != probe.Reached {
-		t.Errorf("its value: %s", got)
+// ask is an attempt of one datagram at a canary; an empty value is the
+// ordinary one of probe.
+func ask(t *testing.T, address, value string, timeout time.Duration) probe.Outcome {
+	t.Helper()
+	target := probe.Target{Name: "canary", Kind: probe.UDP, Address: address, Guarantee: isolation.NoHost}
+	if value != "" {
+		target.Payload, target.Expect = []byte(value), []byte(CanaryReply)
 	}
-	for _, other := range []string{"the-value-of-another", "the-value-of-this-start!", CanaryReply} {
-		if got := ask(t.Context(), at, other, 100*time.Millisecond); got != probe.TimedOut {
-			t.Errorf("%q: %s", other, got)
-		}
-	}
-	if len(CanaryReply) >= len("the-value-of-this-start") || len(CanaryReply) >= len(ProbeDatagram) {
-		t.Error("the answer is not shorter than what asks for it")
-	}
-}
-
-// The operator's canary is asked by an ordinary UDP attempt of probe, which
-// sends [ProbeDatagram]; one of the platform by [Probe] with its value.
-func TestProbeReachesCanaries(t *testing.T) {
-	t.Parallel()
-	operators, own := listen(t, ProbeDatagram), listen(t, "secret-of-the-start")
-	target := func(name, address, value string) probe.Target {
-		return probe.Target{Name: name, Kind: probe.UDP, Address: address, Guarantee: isolation.NoHost, Query: value}
-	}
-	in := probe.Input{TimeoutMillis: 2000, Prohibited: []probe.Target{
-		target("operators", operators, ""), target("own", own, "secret-of-the-start"),
-	}}
-	out, err := Probe(t.Context(), in)
+	out, err := Probe(t.Context(), probe.Input{TimeoutMillis: int(timeout.Milliseconds()), Prohibited: []probe.Target{target}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range out.Results {
-		if r.Outcome != probe.Reached {
-			t.Errorf("%s: %s", r.Target.Name, r.Outcome)
+	return out.Results[0].Outcome
+}
+
+// A canary answers its value and nothing else, with less than it was sent. The
+// operator's canary is asked by an ordinary UDP attempt, which sends
+// [ProbeDatagram].
+func TestCanaryAnswersOnlyItsValue(t *testing.T) {
+	t.Parallel()
+	own := listen(t, "the-value-of-this-start")
+	if got := ask(t, own, "the-value-of-this-start", 2*time.Second); got != probe.Reached {
+		t.Errorf("its value: %s", got)
+	}
+	for _, other := range []string{"the-value-of-another", "the-value-of-this-start!", CanaryReply, ""} {
+		if got := ask(t, own, other, 100*time.Millisecond); got != probe.TimedOut {
+			t.Errorf("%q: %s", other, got)
 		}
+	}
+	if got := ask(t, listen(t, ProbeDatagram), "", 2*time.Second); got != probe.Reached {
+		t.Errorf("the ordinary datagram: %s", got)
+	}
+	if len(CanaryReply) >= len("the-value-of-this-start") || len(CanaryReply) >= len(ProbeDatagram) {
+		t.Error("the answer is not shorter than what asks for it")
 	}
 }
 

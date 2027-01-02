@@ -1,4 +1,4 @@
 github.com/aurimasniekis/go-x/clock v0.1.1 h1:HVF7jt4fr1pIG0m5IPcZpwvBShqr/v56zviOgPkmui4=
 github.com/aurimasniekis/go-x/clock v0.1.1/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
-github.com/aurimasniekis/go-x/workload/isolation v0.2.0 h1:AC6anSSHhHF3Z/AzpVavLi69MifWHJrjyNd9/RVDdzg=
-github.com/aurimasniekis/go-x/workload/isolation v0.2.0/go.mod h1:jWxeZP75IKmzSbJid4JUitMni5+nZ05H51cubiCoLpg=
+github.com/aurimasniekis/go-x/workload/isolation v0.3.0 h1:pkri1jnLhz0OwiFRCx8e+Okr+IkVnKzYIMNGlQdEI8I=
+github.com/aurimasniekis/go-x/workload/isolation v0.3.0/go.mod h1:jWxeZP75IKmzSbJid4JUitMni5+nZ05H51cubiCoLpg=

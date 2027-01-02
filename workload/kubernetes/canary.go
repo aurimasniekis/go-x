@@ -61,7 +61,11 @@ func (in *instance) nodeCanary(ctx context.Context, other bool) ([]probe.Target,
 	for i, address := range at {
 		targets[i] = probe.Target{
 			Name: fmt.Sprintf("%s%d", canaryPrefix, i), Kind: probe.UDP, Address: address,
-			Guarantee: isolation.NoHost, Query: value,
+			Guarantee: isolation.NoHost,
+		}
+		// The platform's canary answers the value of this start alone.
+		if value != "" {
+			targets[i].Payload, targets[i].Expect = []byte(value), []byte(gate.CanaryReply)
 		}
 	}
 	return targets, nil

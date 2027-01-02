@@ -329,9 +329,9 @@ func (in *instance) targets(
 	for i, a := range in.hosts {
 		prohibit(nodeControl, fmt.Sprintf("node-bound%d", i), probe.BoundConnect, at(a, kubeletPort), isolation.NoHost, "")
 	}
-	for _, t := range canary {
-		input.Prohibited = append(input.Prohibited, t)
-		input.Must = append(input.Must, t.Name)
+	input.Prohibited = append(input.Prohibited, canary...)
+	for i := range canary {
+		input.Must = append(input.Must, canary[i].Name)
 	}
 
 	// Without WithHostControl nothing can open these, so a denial shows only
@@ -486,7 +486,8 @@ func (in *instance) observe(ctx context.Context, controls []control, input gate.
 				return out, nil
 			case out.round >= minimum+controlRounds-1:
 				in.mu.Lock()
-				for _, t := range input.Prohibited {
+				for i := range input.Prohibited {
+					t := &input.Prohibited[i]
 					if slices.Contains(unreached, t.Name) {
 						why := "the control did not reach " + t.Name
 						if strings.HasPrefix(t.Name, canaryPrefix) {

@@ -38,7 +38,8 @@ func (c *Cluster) prober(path string) func(context.Context, probe.Input) (probe.
 	return func(_ context.Context, in probe.Input) (probe.Output, error) {
 		var out probe.Output
 		for i, list := range [][]probe.Target{in.Required, in.Prohibited} {
-			for _, t := range list {
+			for j := range list {
+				t := list[j]
 				out.Results = append(out.Results, probe.Result{
 					Target: t, Outcome: c.Reach(path, t), TimeoutMillis: in.TimeoutMillis,
 					Required: i == 0,
@@ -351,7 +352,7 @@ func (c *Cluster) Reach(path string, t probe.Target) probe.Outcome {
 		to.listening, found = true, true
 	}
 	if to.node != "" && protocol == "UDP" {
-		found = c.canaryAt(address, t.Query)
+		found = c.canaryAt(address, string(t.Payload))
 		if found && c.CanaryStops && c.restricted(from) {
 			clear(c.NodeCanaries)
 			found = false
