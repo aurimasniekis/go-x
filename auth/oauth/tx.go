@@ -256,6 +256,9 @@ type change[S any] struct {
 	// managed is nil when the store does not implement
 	// [ManagedClientStore].
 	managed managedWriter
+	// repeats is nil when the store does not implement
+	// [RefreshRepeatStore].
+	repeats repeatWriter
 	inTx    bool
 	// q is the caller's or the transactor's querier; nil outside a
 	// transaction, and for a memory store called with a nil querier.
@@ -275,6 +278,9 @@ func (s *Server[S]) direct() change[S] {
 	if ms, ok := s.st.(ManagedClientStore); ok {
 		c.managed = ms
 	}
+	if rs, ok := s.st.(RefreshRepeatStore); ok {
+		c.repeats = rs
+	}
 	return c
 }
 
@@ -292,6 +298,9 @@ func (s *Server[S]) within(q TxQuerier) (change[S], error) {
 	}
 	if ms, ok := s.st.(ManagedClientStore); ok {
 		c.managed = managedTxView{st: ms, q: q}
+	}
+	if rs, ok := s.st.(RefreshRepeatStore); ok {
+		c.repeats = repeatTxView{st: rs, q: q}
 	}
 	return c, nil
 }

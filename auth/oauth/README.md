@@ -66,7 +66,14 @@ if errors.Is(err, oauth.ErrInvalidToken) {
   expired. A code that expired unused is only refused, however often it is
   sent.
 - **Refresh tokens**: rotate on every use (30 days, sliding, capped by the
-  grant's 180 days); using a rotated one revokes the grant. No grace period.
+  grant's 180 days); using a rotated one revokes the grant. No grace period by
+  default.
+- **Repeated refresh tokens**: some clients repeat a refresh token.
+  `WithRefreshRepeat` (off) accepts a used one again while nobody has used
+  what replaced it, for at most the window you give, and for 10 seconds after
+  the rotation; theft is then noticed later, see
+  [the threat model](docs/threat-model.md). It needs a
+  `RefreshRepeatStore`.
 - **Scopes**: the consent page may grant fewer than were requested
   (`Decision.Scopes`, `OnlyScopes`); a refresh may ask for a narrower access
   token (needs a `GrantStore`); clients can be limited to a list
@@ -90,7 +97,8 @@ if errors.Is(err, oauth.ErrInvalidToken) {
 - **Limits**: per-address token buckets (IPv6 per /64) and persistent
   exponential backoff for client secrets, per client or
   (`WithClientAuthPerAddress`) per client and address.
-- **Audit**: `WithAudit` receives events without secrets.
+- **Audit**: `WithAudit` receives events without secrets;
+  `WithErrorHook` the causes of `server_error` answers.
 - **Transactions**: with a store that implements `TxStore`,
   `WithTransactor` runs each change in one transaction and `WithAuditTx`
   writes the audit entry in it; `DecideTx`, `TokenTx`, `RevokeTx`,

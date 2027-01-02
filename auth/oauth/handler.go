@@ -2,8 +2,10 @@ package oauth
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -200,10 +202,19 @@ func (s *Server[S]) serveRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	out, e := s.Register(r.Context(), s.cfg.clientIP(r), in)
 	if e != nil {
+		s.reportServerError(r.Context(), "register", e)
 		writeError(w, e, false)
 		return
 	}
 	writeJSON(w, http.StatusCreated, out)
+}
+
+// reportServerError gives the cause of a server_error answer to
+// [WithErrorHook].
+func (s *Server[S]) reportServerError(ctx context.Context, op string, e *Error) {
+	if e.Code == CodeServerError {
+		s.reportError(ctx, op, errors.Unwrap(e))
+	}
 }
 
 func mediaType(r *http.Request) string {
@@ -253,6 +264,7 @@ func (s *Server[S]) serveToken(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, e := s.Token(r.Context(), s.cfg.clientIP(r), form, basic)
 	if e != nil {
+		s.reportServerError(r.Context(), "token", e)
 		writeError(w, e, basic != nil)
 		return
 	}
@@ -266,6 +278,7 @@ func (s *Server[S]) serveRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e := s.Revoke(r.Context(), s.cfg.clientIP(r), form, basic); e != nil {
+		s.reportServerError(r.Context(), "revoke", e)
 		writeError(w, e, basic != nil)
 		return
 	}

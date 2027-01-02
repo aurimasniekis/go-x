@@ -417,6 +417,40 @@ func newCIMDFetcher(p netpolicy.Policy, hosts []string, localhost bool, now func
 	}
 }
 
+// setUserAgent makes every metadata request carry ua. The netpolicy transport
+// stays underneath, with its checks of the dialed address.
+func (f *cimdFetcher) setUserAgent(ua string) {
+	c := *f.client
+	c.Transport = userAgent{next: c.Transport, value: ua}
+	f.client = &c
+}
+
+// userAgent is a [http.RoundTripper] that sets the User-Agent header.
+type userAgent struct {
+	next  http.RoundTripper
+	value string
+}
+
+// RoundTrip implements [http.RoundTripper].
+func (u userAgent) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("User-Agent", u.value)
+	return u.next.RoundTrip(r) //nolint:wrapcheck // a RoundTripper passes the transport's error on
+}
+
+// validUserAgent reports whether ua can be sent as a User-Agent header.
+func validUserAgent(ua string) bool {
+	if ua == "" || len(ua) > maxUserAgentLen {
+		return false
+	}
+	for i := range len(ua) {
+		if ua[i] < 0x20 || ua[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 // cacheTTL returns how long a fetched document may be reused: its
 // Cache-Control max-age, capped, or a default. Zero means do not cache.
 func cacheTTL(h http.Header) time.Duration {

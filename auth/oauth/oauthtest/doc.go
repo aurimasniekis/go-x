@@ -23,7 +23,11 @@
 // store that is not atomic. For a store that implements
 // [oauth.ManagedClientStore] it also checks managed clients: no replacing on
 // insert, updates of the editable fields only (never restoring a rotated
-// secret), deletion, listing and that they are never evicted. It uses whole-second times in UTC, so stores may
+// secret), deletion, listing and that they are never evicted. For a store that
+// implements [oauth.RefreshRepeatStore] it also checks the fields that
+// interface promises to keep, each condition of its updates, the purge rule
+// and a few repeats on a [oauth.Server]. Parallel calls are raced, which may
+// miss a store that is not atomic. It uses whole-second times in UTC, so stores may
 // truncate finer precision.
 //
 // [RunTx] checks the transactional path of a store that implements

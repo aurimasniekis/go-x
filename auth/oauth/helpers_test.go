@@ -60,8 +60,8 @@ func (l *eventLog) hook(_ context.Context, e oauth.Event) {
 func (l *eventLog) has(typ oauth.EventType, reason string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for _, e := range l.events {
-		if e.Type == typ && (reason == "" || e.Reason == reason) {
+	for i := range l.events {
+		if e := &l.events[i]; e.Type == typ && (reason == "" || e.Reason == reason) {
 			return true
 		}
 	}

@@ -35,6 +35,11 @@ top. A changed document is therefore picked up within five minutes. In tests use
 `WithMetadataDocuments(netpolicy.Policy{AllowPrivate: true, ExtraRoots: ...})`;
 `WithoutMetadataDocuments` turns the feature off.
 
+The requests carry Go's default `User-Agent`. Some hosts refuse it;
+`WithMetadataUserAgent("example-auth/1.0 (+https://auth.example.com)")` sends
+your own, 1 to 256 bytes of printable ASCII. It goes to whatever server a
+client ID names, so put no secret or internal name in it.
+
 **Static clients** are configured by the operator with `WithStaticClients`
 and are off unless used. With a `Secret` they are confidential: they must
 authenticate with `client_secret_basic` or `client_secret_post`, failed

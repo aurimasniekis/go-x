@@ -44,6 +44,8 @@ type Server[S any] struct {
 	cimd            *cimdFetcher
 	// uses throttles the writes of [WithLastUse].
 	uses useGuard
+	// replaced throttles those of [WithRefreshRepeat] in Authenticate.
+	replaced useGuard
 
 	// backoffStore is the default ClientAuth store, kept so that Purge can
 	// prune it; nil when the application supplied its own Backoff.
@@ -61,8 +63,9 @@ type staticClient struct {
 // New returns a Server keeping its records in st. WithIssuer is required.
 // It returns an error wrapping [ErrInvalidOption] for a nil store, a missing
 // or malformed issuer or resource, invalid static clients, negative TTLs
-// (other than [NoExpiry] as the grant TTL) or intervals, an option the store
-// does not support, or an invalid token prefix.
+// (other than [NoExpiry] as the grant TTL) or intervals, a refresh repeat
+// window above [MaxRefreshRepeatWindow], a metadata User-Agent it cannot
+// send, an option the store does not support, or an invalid token prefix.
 func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 	cfg := defaultConfig()
 	for _, o := range opts {
@@ -103,6 +106,15 @@ func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 	}
 	if cfg.lastUse < 0 {
 		return bad("negative last-use interval")
+	}
+	if cfg.refreshRepeat < 0 || cfg.refreshRepeat > MaxRefreshRepeatWindow {
+		return bad("refresh repeat window must be between 0 and %s", MaxRefreshRepeatWindow)
+	}
+	if _, ok := st.(RefreshRepeatStore); !ok && cfg.refreshRepeat > 0 {
+		return bad("WithRefreshRepeat needs a store that implements RefreshRepeatStore")
+	}
+	if ua := cfg.metadataUA; ua != nil && !validUserAgent(*ua) {
+		return bad("metadata User-Agent must be 1 to %d bytes of printable ASCII", maxUserAgentLen)
 	}
 	if _, ok := st.(GrantStore[S]); !ok {
 		if cfg.ttls.Grant == NoExpiry {
@@ -206,6 +218,9 @@ func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 	s.fillLimits()
 	if cfg.cimd {
 		s.cimd = newCIMDFetcher(cfg.cimdPolicy, cfg.redirectHosts, cfg.localhost, cfg.now)
+		if cfg.metadataUA != nil {
+			s.cimd.setUserAgent(*cfg.metadataUA)
+		}
 	}
 	return s, nil
 }
@@ -266,6 +281,13 @@ func (s *Server[S]) Issuer() string { return s.cfg.issuer }
 func (s *Server[S]) Resource() string { return s.resource }
 
 func (s *Server[S]) now() time.Time { return s.cfg.now().UTC() }
+
+// reportError gives the cause of a failure to [WithErrorHook].
+func (s *Server[S]) reportError(ctx context.Context, op string, err error) {
+	if s.cfg.errorHook != nil {
+		s.cfg.errorHook(ctx, op, err)
+	}
+}
 
 func (s *Server[S]) emit(ctx context.Context, e Event) {
 	if s.cfg.audit == nil {
@@ -350,10 +372,12 @@ func newID() (string, error) {
 // Purge deletes expired records from the store. Run it periodically (for
 // example hourly); expired records are refused whether or not they are purged.
 // Codes, tokens and grants are kept for a day past their expiry so that
-// replays stay recognizable. Pending authorization requests need no replay
-// memory: when the store implements [RequestPurger] (MemoryStore does), they
-// are removed as soon as they expire. Purge also prunes the default
-// ClientAuth backoff store (not one given in [Limits]).
+// replays stay recognizable, and a [RefreshRepeatStore] keeps a repeated
+// refresh token longer while one of its replacements is open. Pending
+// authorization requests need no replay memory: when the store implements
+// [RequestPurger] (MemoryStore does), they are removed as soon as they expire.
+// Purge also prunes the default ClientAuth backoff store (not one given in
+// [Limits]).
 func (s *Server[S]) Purge(ctx context.Context) error {
 	now := s.now()
 	if rp, ok := s.st.(RequestPurger); ok {

@@ -15,8 +15,8 @@ import (
 // use and must not be copied after first use. Grant payloads are stored as
 // given (a shallow copy).
 //
-// MemoryStore also implements [ClientSecretStore], [GrantStore] and
-// [ManagedClientStore].
+// MemoryStore also implements [ClientSecretStore], [GrantStore],
+// [ManagedClientStore] and [RefreshRepeatStore].
 //
 // MemoryStore implements [TxStore] so that the transactional methods of a
 // [Server] can be used in tests. It ignores the querier and has no rollback:
@@ -423,6 +423,110 @@ func (m *MemoryStore[S]) MarkRefreshUsed(ctx context.Context, id string, at time
 	return false, notFound("token")
 }
 
+// tokenByID returns the key and record of the token with this ID. The caller
+// holds the lock.
+func (m *MemoryStore[S]) tokenByID(id string) (string, TokenRecord, bool) {
+	for k := range m.tokens {
+		if t := m.tokens[k]; t.ID == id {
+			return k, t, true
+		}
+	}
+	return "", TokenRecord{}, false
+}
+
+// RotateRefresh implements [RefreshRepeatStore.RotateRefresh].
+func (m *MemoryStore[S]) RotateRefresh(ctx context.Context, id string, at, repeatUntil time.Time) (bool, error) {
+	if err := m.lock(ctx); err != nil {
+		return false, err
+	}
+	defer m.mu.Unlock()
+	k, t, ok := m.tokenByID(id)
+	if !ok {
+		return false, notFound("token")
+	}
+	if !t.UsedAt.IsZero() {
+		return false, nil
+	}
+	t.UsedAt, t.RepeatUntil = at, repeatUntil
+	m.tokens[k] = t
+	return true, nil
+}
+
+// ClaimRepeat implements [RefreshRepeatStore.ClaimRepeat].
+func (m *MemoryStore[S]) ClaimRepeat(ctx context.Context, id string, at, overlapFrom time.Time, limit int) (bool, error) {
+	if err := m.lock(ctx); err != nil {
+		return false, err
+	}
+	defer m.mu.Unlock()
+	k, t, ok := m.tokenByID(id)
+	if !ok {
+		return false, notFound("token")
+	}
+	if !at.Before(t.RepeatUntil) || t.Repeats >= limit || t.ReplacementID != "" ||
+		(!t.ReplacementUsedAt.IsZero() && !t.UsedAt.After(overlapFrom)) {
+		return false, nil
+	}
+	t.Repeats++
+	m.tokens[k] = t
+	return true, nil
+}
+
+// AdoptReplacement implements [RefreshRepeatStore.AdoptReplacement].
+func (m *MemoryStore[S]) AdoptReplacement(ctx context.Context, parentID, id string, at time.Time) (bool, error) {
+	if err := m.lock(ctx); err != nil {
+		return false, err
+	}
+	defer m.mu.Unlock()
+	k, t, ok := m.tokenByID(parentID)
+	if !ok {
+		return false, notFound("token")
+	}
+	if t.ReplacementID != "" && t.ReplacementID != id {
+		return false, nil
+	}
+	t.ReplacementID = id
+	if t.ReplacementUsedAt.IsZero() {
+		t.ReplacementUsedAt = at
+	}
+	m.tokens[k] = t
+	return true, nil
+}
+
+// MarkReplacementUsed implements [RefreshRepeatStore.MarkReplacementUsed].
+func (m *MemoryStore[S]) MarkReplacementUsed(ctx context.Context, parentID, id string, at time.Time) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	if k, t, ok := m.tokenByID(parentID); ok && t.ReplacementUsedAt.IsZero() {
+		t.ReplacementUsedAt = at
+		m.tokens[k] = t
+	}
+	if k, t, ok := m.tokenByID(id); ok && t.UsedAt.IsZero() {
+		t.UsedAt = at
+		m.tokens[k] = t
+	}
+	return nil
+}
+
+// RotateRefreshTx implements [RefreshRepeatStore]; it ignores q, which may be
+// nil.
+func (m *MemoryStore[S]) RotateRefreshTx(ctx context.Context, _ Querier, id string, at, repeatUntil time.Time) (bool, error) {
+	return m.RotateRefresh(ctx, id, at, repeatUntil)
+}
+
+// ClaimRepeatTx implements [RefreshRepeatStore]; it ignores q, which may be
+// nil.
+func (m *MemoryStore[S]) ClaimRepeatTx(ctx context.Context, _ Querier, id string, at, overlapFrom time.Time, limit int) (bool, error) {
+	return m.ClaimRepeat(ctx, id, at, overlapFrom, limit)
+}
+
+// AdoptReplacementTx implements [RefreshRepeatStore]; it ignores q, which may
+// be nil.
+func (m *MemoryStore[S]) AdoptReplacementTx(ctx context.Context, _ Querier, parentID, id string, at time.Time) (bool, error) {
+	return m.AdoptReplacement(ctx, parentID, id, at)
+}
+
 // PurgeRequests implements [RequestPurger].
 func (m *MemoryStore[S]) PurgeRequests(ctx context.Context, before time.Time) error {
 	if err := m.lock(ctx); err != nil {
@@ -453,8 +557,15 @@ func (m *MemoryStore[S]) Purge(ctx context.Context, before time.Time) error {
 			delete(m.codes, k)
 		}
 	}
+	// Refresh tokens that an open replacement was issued for.
+	open := map[string]bool{}
 	for k := range m.tokens {
-		if m.tokens[k].ExpiresAt.Before(before) {
+		if t := m.tokens[k]; t.Kind == KindRefresh && t.ParentID != "" && t.UsedAt.IsZero() && !t.ExpiresAt.Before(before) {
+			open[t.ParentID] = true
+		}
+	}
+	for k := range m.tokens {
+		if t := m.tokens[k]; t.ExpiresAt.Before(before) && (t.Repeats == 0 || !open[t.ID]) {
 			delete(m.tokens, k)
 		}
 	}
@@ -644,4 +755,5 @@ var (
 	_ TxStore[struct{}]    = (*MemoryStore[struct{}])(nil)
 	_ GrantStore[struct{}] = (*MemoryStore[struct{}])(nil)
 	_ ManagedClientStore   = (*MemoryStore[struct{}])(nil)
+	_ RefreshRepeatStore   = (*MemoryStore[struct{}])(nil)
 )

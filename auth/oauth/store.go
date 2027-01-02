@@ -240,12 +240,32 @@ type TokenRecord struct {
 	GrantID   string
 	CreatedAt time.Time
 	ExpiresAt time.Time
-	// UsedAt is when a refresh token was exchanged; zero until then.
+	// UsedAt is when a refresh token was exchanged; zero until then. With
+	// [WithRefreshRepeat], an access token that replaced a refresh token
+	// has it set when it was first used.
 	UsedAt time.Time
 	// Scope is the space-separated scopes of an access token narrowed at
 	// refresh, or "" for the grant's scopes. A [GrantStore] must persist
 	// it.
 	Scope string
+
+	// The fields below serve [WithRefreshRepeat]. A [RefreshRepeatStore]
+	// must persist them.
+
+	// ParentID is the ID of the refresh token this one was issued for while
+	// WithRefreshRepeat was on, or "".
+	ParentID string
+	// RepeatUntil is the end of a used refresh token's window; zero: never
+	// repeatable.
+	RepeatUntil time.Time
+	// Repeats counts the accepted repeats of a used refresh token.
+	Repeats int
+	// ReplacementUsedAt is when a token issued for this one was first used;
+	// zero until then.
+	ReplacementUsedAt time.Time
+	// ReplacementID is the one refresh token issued for this one that was
+	// exchanged, or "".
+	ReplacementID string
 }
 
 // Grant is what a user approved for one client: the client may act for the
@@ -370,6 +390,9 @@ type Store[S any] interface {
 
 	// Purge deletes pending requests, codes and tokens that expired
 	// before the given time, and grants that expired or were revoked
-	// before it. A grant with a zero ExpiresAt has not expired.
+	// before it. A grant with a zero ExpiresAt has not expired. A
+	// [RefreshRepeatStore] keeps an expired refresh token with Repeats
+	// above zero while a refresh token that has it as ParentID is unused
+	// and has not expired before the given time.
 	Purge(ctx context.Context, before time.Time) error
 }

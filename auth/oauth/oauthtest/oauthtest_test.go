@@ -68,6 +68,18 @@ func (grantsOnly) DeleteClientTx(context.Context, oauth.Querier, string) error {
 	return oauth.ErrTxUnsupported
 }
 
+func (grantsOnly) RotateRefreshTx(context.Context, oauth.Querier, string, time.Time, time.Time) (bool, error) {
+	return false, oauth.ErrTxUnsupported
+}
+
+func (grantsOnly) ClaimRepeatTx(context.Context, oauth.Querier, string, time.Time, time.Time, int) (bool, error) {
+	return false, oauth.ErrTxUnsupported
+}
+
+func (grantsOnly) AdoptReplacementTx(context.Context, oauth.Querier, string, string, time.Time) (bool, error) {
+	return false, oauth.ErrTxUnsupported
+}
+
 // PutClientTx hides the TxStore method, so that grantsOnly is not a TxStore.
 func (grantsOnly) PutClientTx() {}
 

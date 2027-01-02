@@ -92,6 +92,9 @@ your application: check the token prefix, then pick the verifier.
 | Grant and token record IDs | random | `WithGrantIDs`, `WithTokenIDs` |
 | Client secret backoff keys | client, address | `WithClientAuthPerAddress` |
 | Static clients | none | `WithStaticClients` |
+| Repeating a used refresh token | off: revokes the grant | `WithRefreshRepeat` |
+| `User-Agent` of metadata requests | Go's | `WithMetadataUserAgent` ([clients](clients.md)) |
+| Causes of `server_error` | dropped | `WithErrorHook` |
 | Confidential dynamic clients | off | `WithConfidentialClients` |
 | Managed clients | off | `WithManagedClients` |
 | `localhost` redirect URIs | refused | `WithLocalhostRedirects` |
@@ -103,6 +106,55 @@ your application: check the token prefix, then pick the verifier.
 Limits are in memory and per process. Replace the buckets in `Limits` for a
 different shape, and pass a `ratelimit.Backoff` over a shared store when
 several processes serve the endpoints.
+
+## Repeated refresh tokens
+
+Some clients repeat a refresh token: after a lost response, or with requests
+sent in parallel. By default that revokes the grant and the user has to
+authorize again. If that happens to your users, and you accept
+[what it costs](threat-model.md#repeated-refresh-tokens), turn on:
+
+```go
+oauth.WithRefreshRepeat(time.Hour),
+```
+
+The window is how long after its rotation a used token is accepted again
+while nobody has used what replaced it; the most is 24 hours. Start with one
+hour. The `Age` of `reuse_detected` events with the reason `refresh` shows
+how late the refused repeats came, and that of `refresh_repeated` how late
+the accepted ones; raise the window only if honest clients need it.
+
+Give the same window to every process that serves the token endpoint or calls
+`Authenticate` on the store, and upgrade them all before you turn it on.
+Keep the clocks of these processes in step, well within 10 seconds of each
+other. A difference lengthens or shortens both the 10 seconds and the window
+by as much: too short revokes honest parallel requests, too long accepts a
+used token for longer.
+
+At most 20 repeats of one token are accepted. A further one is refused: within
+10 seconds of the rotation the grant is kept, later it is revoked. Alert on
+many `refresh_repeated` events for one grant in a short time.
+
+The store must implement [`RefreshRepeatStore`](storage.md#repeated-refresh-tokens).
+`Authenticate` then writes once for each access token that came from a
+refresh, so do not call it inside a write transaction of a database with one
+writer.
+
+## Errors
+
+A `server_error` tells the client nothing. To log why, set a hook:
+
+```go
+oauth.WithErrorHook(func(ctx context.Context, op string, err error) {
+    slog.ErrorContext(ctx, "oauth", "op", op, "error", err)
+}),
+```
+
+`Handler` calls it with the op `token`, `revoke` or `register`, and
+`Authenticate` with `mark_replacement_used`. When you call `Token` and the
+other methods yourself, `errors.Unwrap` of the returned `*Error` is the cause.
+The server adds no token or secret to these errors; the text of your store's
+and hooks' own errors is passed on as it is.
 
 ## Housekeeping
 

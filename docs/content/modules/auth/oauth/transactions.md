@@ -97,7 +97,7 @@ limit is taken twice and events wait for the commit.
 
 | Events | Receiver |
 | ------ | -------- |
-| Client registered, evicted, created, updated or deleted, secret rotated, approved, denied, token issued or refreshed, reuse detected, revoked | `WithAuditTx` if set, inside the transaction; else `WithAudit`, after the commit |
+| Client registered, evicted, created, updated or deleted, secret rotated, approved, denied, token issued or refreshed, refresh repeated, reuse detected, revoked | `WithAuditTx` if set, inside the transaction; else `WithAudit`, after the commit |
 | Authorize, rejected | `WithAudit` |
 
 Each event is delivered once, and `WithAudit` gets nothing for a change that
@@ -106,12 +106,18 @@ one exception.
 
 ## A reused code or refresh token
 
+An [accepted repeat](setup.md#repeated-refresh-tokens) of a refresh token is
+not a reuse: it is a change like a first refresh, with the event
+`refresh_repeated`, and a failing `WithAuditTx` hook rolls it back, its count
+included. A second refresh token of one rotation is a reuse, with the reason
+`repeated_refresh`, and the rules below apply to it.
+
 The revocation that follows a reuse is never given up for the audit entry:
 
 - A failing `WithAuditTx` hook does not roll it back. The revocation commits
   without the entry and the answer is `server_error`; the hook's error is in
-  `errors.Unwrap` of it. `Handler` does not log it, so log it in the hook.
-  What the hook wrote before failing commits too.
+  `errors.Unwrap` of it. `Handler` passes it to `WithErrorHook`; it logs
+  nothing itself. What the hook wrote before failing commits too.
 - A client that hangs up does not cancel it. The revocation runs on a context
   detached from the request, limited to 5 seconds.
 - When the server's own transaction fails anyway (a failed commit, say), it
