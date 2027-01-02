@@ -35,3 +35,12 @@ func ExampleNewFake() {
 	fmt.Println(code, err)
 	// Output: 3 <nil>
 }
+
+// Basic is the fake as a platform from before the optional interfaces, for
+// code that must do without them.
+func ExampleFake_Basic() {
+	platform := isolationtest.NewFake().Basic()
+	_, ok := platform.(isolation.NoNetworkPlatform)
+	fmt.Println(ok)
+	// Output: false
+}

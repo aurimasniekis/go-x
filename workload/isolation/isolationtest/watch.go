@@ -86,11 +86,35 @@ func (r *run) leakError(where string, err error) {
 
 // watch puts the token check around the platform of the fixture, so that
 // everything any rule gets from it is looked at.
+// The wrappers keep the optional interfaces of what they wrap, and add none.
 func (r *run) watch() {
-	r.f.Platform = &watched{r: r, next: r.f.Platform}
+	r.seen.sawPlatform(r.f.Platform)
+	r.f.Platform = r.watchedPlatform(r.f.Platform)
 	if restart := r.f.Restart; restart != nil {
-		r.f.Restart = func() isolation.Platform { return &watched{r: r, next: restart()} }
+		r.f.Restart = func() isolation.Platform { return r.watchedPlatform(restart()) }
 	}
+}
+
+func (r *run) watchedPlatform(p isolation.Platform) isolation.Platform {
+	w := &watched{r: r, next: p}
+	if offline, ok := p.(isolation.NoNetworkPlatform); ok {
+		return &watchedNoNetwork{watched: w, offline: offline}
+	}
+	return w
+}
+
+// prepared wraps what Prepare or PrepareNoNetwork returned.
+func (r *run) prepared(in isolation.Instance, err error) (isolation.Instance, error) {
+	r.leakError("the error of Prepare", err)
+	if in == nil {
+		return nil, err
+	}
+	r.seen.sawInstance(in)
+	w := &watchedInstance{r: r, next: in}
+	if follower, ok := in.(isolation.LogFollower); ok {
+		return &watchedFollower{watchedInstance: w, follower: follower}, err
+	}
+	return w, err
 }
 
 // watched is a platform whose every answer is searched for the token.
@@ -117,12 +141,7 @@ func (w *watched) Validate(ctx context.Context, p isolation.Profile) (isolation.
 
 // Prepare implements [isolation.Platform].
 func (w *watched) Prepare(ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
-	in, err := w.next.Prepare(ctx, l)
-	w.r.leakError("the error of Prepare", err)
-	if in == nil {
-		return nil, err
-	}
-	return &watchedInstance{r: w.r, next: in}, err
+	return w.r.prepared(w.next.Prepare(ctx, l))
 }
 
 // Sweep implements [isolation.Platform].
@@ -130,6 +149,40 @@ func (w *watched) Sweep(ctx context.Context, keep func(id string, generation int
 	n, err := w.next.Sweep(ctx, keep)
 	w.r.leakError("the error of Sweep", err)
 	return n, err
+}
+
+// watchedNoNetwork is a watched platform that can also run without a network.
+type watchedNoNetwork struct {
+	*watched
+	offline isolation.NoNetworkPlatform
+}
+
+// ValidateNoNetwork implements [isolation.NoNetworkPlatform].
+func (w *watchedNoNetwork) ValidateNoNetwork(ctx context.Context, p isolation.Profile) (isolation.Report, error) {
+	report, err := w.offline.ValidateNoNetwork(ctx, p)
+	w.r.leakError("the error of ValidateNoNetwork", err)
+	w.r.leakJSON("the report of ValidateNoNetwork", report)
+	return report, err
+}
+
+// PrepareNoNetwork implements [isolation.NoNetworkPlatform].
+func (w *watchedNoNetwork) PrepareNoNetwork(ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+	return w.r.prepared(w.offline.PrepareNoNetwork(ctx, l))
+}
+
+// watchedFollower is a watched instance that can be followed.
+type watchedFollower struct {
+	*watchedInstance
+	follower isolation.LogFollower
+}
+
+// FollowLogs implements [isolation.LogFollower].
+func (w *watchedFollower) FollowLogs(ctx context.Context, stdout, stderr io.Writer) error {
+	var out, errOut bytes.Buffer
+	err := w.follower.FollowLogs(ctx, io.MultiWriter(stdout, &out), io.MultiWriter(stderr, &errOut))
+	w.r.leak("the followed logs", out.String(), errOut.String())
+	w.r.leakError("the error of FollowLogs", err)
+	return err
 }
 
 // watchedInstance is its instance.

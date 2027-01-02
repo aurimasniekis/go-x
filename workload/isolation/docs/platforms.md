@@ -19,6 +19,59 @@ The two are separate on purpose:
 `Validate` returns its report with a `*RefusedError` when the report does not
 pass the profile, so checking the error is enough.
 
+## Without a network
+
+Some workloads need no network at all. A platform that can make one also
+implements `isolation.NoNetworkPlatform`:
+
+- `ValidateNoNetwork` and `PrepareNoNetwork` are `Validate` and `Prepare`
+  for such a workload. `PrepareNoNetwork` refuses a `Launch` with `Ports`,
+  `DNS`, `Subnet` or `GatewayToken`.
+- Its reports have `NoNetwork` true, set from what was built and read back,
+  and no finding for a `gateway.*` guarantee; `Report.Check` refuses one.
+  The other twelve are demanded as always.
+- `Validate` and `Prepare` never report `NoNetwork`.
+
+The mode is an interface, not a field of `Launch` or `Profile`. An application
+can be built with a newer version of this module than its platform was written
+for; such a platform would drop a field it does not know and start the
+workload with a gateway. A method it does not have cannot be called. The same
+holds for `isolation.LogFollower` on an instance.
+
+A type that wraps a `Platform` or an `Instance`, to add logging for example,
+**hides** these interfaces unless it has the methods too. A caller then sees a
+platform that cannot, never one that silently does something else.
+
+A caller compares `Report.NoNetwork` with what it asked for, in both
+directions: `Check` judges a report by the mode it states.
+
+### What "none" rests on
+
+Platforms differ in this, and their documentation should say which they are:
+
+- With **no interface but the loopback**, as a container without a network has,
+  there is nothing to send through. The read-back of that configuration, and
+  probes that find no interface and no route, are the evidence.
+- With an **interface whose traffic a network policy denies**, as a Pod has,
+  that the workload reaches nothing rests on whatever enforces the policy. A
+  host may still open connections to it.
+
+The two are not equal, even where both reports say `enforced`.
+
+## Following the output
+
+An instance that implements `isolation.LogFollower` streams: `FollowLogs`
+writes the output so far, then what comes, and returns nil once the workload
+has ended and all is written. It returns an error when its context ends first,
+when the output can no longer be read, and before `Start`. Output that was
+rotated away is not seen.
+
+## Launch.Ports
+
+A nil list is ports 80 and 443. An empty list that is not nil is refused:
+it does not mean "no ports". Platforms written for versions before 0.4.0 take
+it for the default ports.
+
 ## The contract
 
 - A method that fails leaves nothing behind. When you cannot remove something,
@@ -91,6 +144,9 @@ func TestConformance(t *testing.T) {
             },
             Restart:  func() isolation.Platform { return newPlatform(t, engine) },
             Foreign:  &isolationtest.Foreign{Image: armImage, Target: arm64},
+            NoNetworkChanges: []isolationtest.Change{{Name: "a network", Apply: engine.attach}},
+            Write:    engine.write,
+            Exit:     engine.exit,
             Visible:  engine.visible,
             NeedsToken: true,
         }
@@ -115,6 +171,25 @@ how the suite learns that something was left, or that a process ran.
 | `target` | `Foreign` |
 | `gateway-token` | `Objects`, `Visible` |
 | `probes` | `Objects` |
+| `ports` | `NoNetworkPlatform`, `Objects` |
+| `no-network` | `NoNetworkPlatform`, `Objects`, `Workload`, `Exit`, `Restart` |
+| `no-network-broken` | `NoNetworkPlatform`, `Objects`, `Workload`, `NoNetworkChanges` |
+| `follow-logs` | `LogFollower` instances, `Write`, `Exit` |
+
+The last four rules are for the optional interfaces. Without the interface,
+which the suite learns from the platform of the fixture and from the instances
+it prepares, such a rule is not run: its line says `not_verified`, `Run` makes
+no subtest for it and `Check` returns no result. So a platform that passed
+before the interfaces existed still passes, and a caller that requires them
+requires a result for each. A `NoNetworkPlatform` without the hooks is
+`not_verified` and its subtest skipped, as with any rule. `probes` reads the
+reports of both modes. `ports` goes with `NoNetworkPlatform` because older
+platforms take an empty list for the default ports.
+
+Each of `NoNetworkChanges` is applied to a prepared workload, which must then
+refuse to start, and to a running one, which must break; one marked
+`Unreachable` only to a running one. `Write` makes the workload write a line to
+each stream, and `Exit` makes it end by itself; both return once that is done.
 
 `probes` reads the reports of `Validate` and `Prepare`: an enforced
 `network.no_host` must list `bound_udp` in its `Probes`, and an enforced
@@ -145,6 +220,8 @@ gateway token: errors, reports, capabilities, logs, object names and what
 - That `Sweep` removes the remains of a `Validate` that crashed. There is no
   hook that crashes one, so test it against your system.
 - That cleanup reports what it could not remove.
+- That a workload without a network reaches nothing, or that a followed output
+  is complete once the platform has rotated it.
 - A gateway token in a place that no hook and no method shows, such as the
   platform's own logs or a label that `Visible` and `Objects` leave out.
 - A gateway token in another form: encoded (such as base64 in a Basic
@@ -171,5 +248,6 @@ Use `isolationtest.Check` to get the results as values.
 ## Testing users of a platform
 
 `isolationtest.NewFake` is a platform in memory. It runs nothing and isolates
-nothing. `Exit`, `Change`, `Break`, `Disconnect` and `Fail` let a test decide
-what happens.
+nothing. `Write`, `Exit`, `Change`, `Break`, `Disconnect` and `Fail` let a test
+decide what happens. The fake has both optional interfaces; `Basic` returns it
+without them, to test what a caller does with an older platform or a wrapper.

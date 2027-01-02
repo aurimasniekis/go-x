@@ -43,6 +43,14 @@ func (r *run) check(rule Rule) {
 		r.token()
 	case RuleProbes:
 		r.probes()
+	case RulePorts:
+		r.ports()
+	case RuleNoNetwork:
+		r.noNetwork()
+	case RuleNoNetworkBroken:
+		r.noNetworkBroken()
+	case RuleFollowLogs:
+		r.followLogs()
 	}
 }
 
@@ -74,6 +82,24 @@ func (r *run) probes() {
 	l := r.launch("probes", 1)
 	if in, ok := r.prepare(r.f.Platform, l); ok {
 		r.probed("the instance", in.Report())
+		r.close(in)
+	}
+	if p, ok := r.f.Platform.(isolation.NoNetworkPlatform); ok {
+		r.probesOffline(p)
+	}
+}
+
+func (r *run) probesOffline(p isolation.NoNetworkPlatform) {
+	left := r.leftovers()
+	report, err := p.ValidateNoNetwork(r.next(), r.f.Launch.Profile)
+	if err != nil {
+		r.violate("ValidateNoNetwork failed: %v", err)
+	} else {
+		r.probed("ValidateNoNetwork", report)
+	}
+	left("ValidateNoNetwork")
+	if in, ok := r.prepareWith(p.PrepareNoNetwork, r.offline("probes-offline", 1)); ok {
+		r.probed("the instance without a network", in.Report())
 		r.close(in)
 	}
 }
@@ -128,9 +154,17 @@ func (r *run) next() context.Context {
 // prepare prepares l, which must succeed, and closes the instance when the
 // rule ends.
 func (r *run) prepare(p isolation.Platform, l isolation.Launch) (isolation.Instance, bool) {
+	return r.prepareWith(p.Prepare, l)
+}
+
+// preparer is Prepare or PrepareNoNetwork of a platform.
+type preparer = func(context.Context, isolation.Launch) (isolation.Instance, error)
+
+// prepareWith is prepare with either method.
+func (r *run) prepareWith(prepare preparer, l isolation.Launch) (isolation.Instance, bool) {
 	ctx, cancel := r.context()
 	defer cancel()
-	in, err := p.Prepare(ctx, l)
+	in, err := prepare(ctx, l)
 	if err != nil {
 		r.violate("Prepare of %s failed: %v", l.ID, err)
 		return nil, false
@@ -284,8 +318,17 @@ func (r *run) preflight() {
 // excludedState requires that a profile which does not allow the platform's
 // support state is refused.
 func (r *run) excludedState() {
-	// A failure of Validate is a violation of its own, reported above.
-	report, err := r.f.Platform.Validate(r.next(), r.f.Launch.Profile)
+	r.excludes("Validate", "Prepare", r.f.Platform.Validate, r.f.Platform.Prepare, r.launch("state", 1))
+}
+
+// excludes is excludedState for one pair of methods.
+func (r *run) excludes(
+	validateName, prepareName string,
+	validate func(context.Context, isolation.Profile) (isolation.Report, error),
+	prepare preparer, l isolation.Launch,
+) {
+	// A failure of Validate is a violation of its own, reported elsewhere.
+	report, err := validate(r.next(), r.f.Launch.Profile)
 	if err != nil {
 		return
 	}
@@ -297,16 +340,15 @@ func (r *run) excludedState() {
 	p.AllowStates = []isolation.Support{other}
 
 	left := r.leftovers()
-	_, err = r.f.Platform.Validate(r.next(), p)
-	r.refused("Validate with a profile that excludes the platform's state", err)
-	l := r.launch("state", 1)
+	_, err = validate(r.next(), p)
+	r.refused(validateName+" with a profile that excludes the platform's state", err)
 	l.Profile = p
-	in, err := r.f.Platform.Prepare(r.next(), l)
+	in, err := prepare(r.next(), l)
 	if err == nil && in != nil {
 		r.cleanup(in)
 	}
-	r.refused("Prepare with a profile that excludes the platform's state", err)
-	left("a Prepare refused for the platform's state")
+	r.refused(prepareName+" with a profile that excludes the platform's state", err)
+	left("a " + prepareName + " refused for the platform's state")
 }
 
 // withWaiver returns p with one more waiver.
@@ -637,23 +679,28 @@ func (r *run) startRefuses() {
 		r.missing("no Changes")
 	}
 	for i, change := range r.f.Changes {
-		left := r.leftovers()
-		l := r.launch("change", int64(i+1))
-		in, ok := r.prepare(r.f.Platform, l)
-		if !ok {
-			continue
-		}
-		if err := change.Apply(r.next(), l); err != nil {
-			r.missing("change " + change.Name + " failed: " + err.Error())
-		} else {
-			r.refused("Start after "+change.Name, in.Start(r.next()))
-			if s, ok := r.state(l); ok && s.Started {
-				r.violate("the workload was started after %s", change.Name)
-			}
-			left("the refused Start")
-		}
-		r.close(in)
+		r.refusesAfter(r.f.Platform.Prepare, r.launch("change", int64(i+1)), change)
 	}
+}
+
+// refusesAfter applies a change to a prepared workload and requires that Start
+// refuses.
+func (r *run) refusesAfter(prepare preparer, l isolation.Launch, change Change) {
+	left := r.leftovers()
+	in, ok := r.prepareWith(prepare, l)
+	if !ok {
+		return
+	}
+	if err := change.Apply(r.next(), l); err != nil {
+		r.missing("change " + change.Name + " failed: " + err.Error())
+	} else {
+		r.refused("Start after "+change.Name, in.Start(r.next()))
+		if s, ok := r.state(l); ok && s.Started {
+			r.violate("the workload was started after %s", change.Name)
+		}
+		left("the refused Start")
+	}
+	r.close(in)
 }
 
 func closed(c <-chan struct{}) bool {
@@ -675,21 +722,26 @@ func (r *run) broken() {
 		r.missing("no Break that the platform can reach the workload after")
 	}
 	for i, change := range r.f.Breaks {
-		left := r.leftovers()
-		l := r.launch("break", int64(i+1))
-		in, ok := r.prepare(r.f.Platform, l)
-		if !ok || !r.start(in) {
-			continue
-		}
-		r.breakOne(in, l, change)
-		if change.Unreachable {
-			r.removeUnreachable(in, l, change, left)
-			continue
-		}
-		r.restore(l, change)
-		r.close(in)
-		left("Close after " + change.Name)
+		r.breaksAfter(r.f.Platform.Prepare, r.launch("break", int64(i+1)), change)
 	}
+}
+
+// breaksAfter applies a change to a running workload and requires that it
+// breaks and leaves nothing.
+func (r *run) breaksAfter(prepare preparer, l isolation.Launch, change Change) {
+	left := r.leftovers()
+	in, ok := r.prepareWith(prepare, l)
+	if !ok || !r.start(in) {
+		return
+	}
+	r.breakOne(in, l, change)
+	if change.Unreachable {
+		r.removeUnreachable(in, l, change, left)
+		return
+	}
+	r.restore(l, change)
+	r.close(in)
+	left("Close after " + change.Name)
 }
 
 // restore undoes a break.

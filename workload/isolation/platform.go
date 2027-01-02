@@ -67,10 +67,13 @@ type Launch struct {
 	ReadOnly   bool
 	Inject     []Injection
 	Wrap       []string // argument vector put before the command, such as a bootstrap
-	Ports      []uint16 // TCP ports to answer on the gateway address; default 80 and 443
-	DNS        bool
-	Subnet     netip.Prefix // address range to use; zero: the platform chooses
-	Profile    Profile
+	// Ports are the TCP ports to answer on the gateway address; nil means 80
+	// and 443. An empty list that is not nil is refused; for no network see
+	// [NoNetworkPlatform].
+	Ports   []uint16
+	DNS     bool
+	Subnet  netip.Prefix // address range to use; zero: the platform chooses
+	Profile Profile
 	// GatewayToken returns the token with which the platform's own relay
 	// authenticates this workload to the gateway, and when the token expires;
 	// a zero expires means that no expiry is known. The platform calls it
@@ -118,6 +121,32 @@ type Platform interface {
 	// error without having removed everything, and what is left stays for the
 	// next Sweep.
 	Sweep(ctx context.Context, keep func(id string, generation int64) bool) (int, error)
+}
+
+// NoNetworkPlatform is a [Platform] that can also run a workload without any
+// network: it reaches nothing, not even the gateway. Assert a Platform to it;
+// one that does not implement it cannot run such a workload.
+//
+// A type that wraps a Platform hides this interface unless it has the methods.
+type NoNetworkPlatform interface {
+	Platform
+	// ValidateNoNetwork is Validate for workloads without a network.
+	ValidateNoNetwork(ctx context.Context, p Profile) (Report, error)
+	// PrepareNoNetwork is Prepare for a workload without a network. It refuses
+	// a Launch with Ports, DNS, Subnet or GatewayToken. Report.NoNetwork of
+	// the instance is true.
+	PrepareNoNetwork(ctx context.Context, l Launch) (Instance, error)
+}
+
+// LogFollower is an [Instance] whose output can be followed. Assert an
+// Instance to it. A type that wraps an Instance hides this interface unless it
+// has the method. Implementations are safe for concurrent use.
+type LogFollower interface {
+	// FollowLogs writes the output so far and then what comes, until the
+	// workload has ended and all of it is written (nil), ctx ends, or the
+	// output can no longer be read. It fails before Start. The limits of the
+	// platform's logs apply: output that was rotated away is not seen.
+	FollowLogs(ctx context.Context, stdout, stderr io.Writer) error
 }
 
 // Instance is a prepared workload. Implementations are safe for concurrent

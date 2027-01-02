@@ -225,3 +225,62 @@ func TestFakeSweepOvertakesPrepare(t *testing.T) {
 		t.Errorf("left %v", all)
 	}
 }
+
+var errWriter = errors.New("writer failed")
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errWriter }
+
+// Following ends with an error when a writer fails or the workload is cut off,
+// and with nil when Close stops the workload.
+func TestFakeFollowLogs(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	f := isolationtest.NewFake()
+	start := func(id string) (isolation.Instance, isolation.LogFollower) {
+		in, err := f.Prepare(ctx, isolation.Launch{ID: id, Generation: 1, Image: isolationtest.FakeImage})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := in.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		follower, ok := in.(isolation.LogFollower)
+		if !ok {
+			t.Fatal("the instance cannot be followed")
+		}
+		return in, follower
+	}
+
+	if err := f.Write("absent", 1, "x", ""); err == nil {
+		t.Error("an unknown workload wrote")
+	}
+
+	in, follower := start("writer")
+	if err := f.Write("writer", 1, "", "oops\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := follower.FollowLogs(ctx, io.Discard, failingWriter{}); !errors.Is(err, errWriter) {
+		t.Errorf("FollowLogs with a failing writer = %v", err)
+	}
+	if err := in.Logs(ctx, io.Discard, failingWriter{}); !errors.Is(err, errWriter) {
+		t.Errorf("Logs with a failing writer = %v", err)
+	}
+	if err := in.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	if err := follower.FollowLogs(ctx, io.Discard, &stderr); err != nil || stderr.String() != "oops\n" {
+		t.Errorf("FollowLogs after Close = %q, %v", stderr.String(), err)
+	}
+
+	_, follower = start("lost")
+	if err := f.Disconnect("lost", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := follower.FollowLogs(ctx, io.Discard, io.Discard); err == nil {
+		t.Error("FollowLogs succeeded on a workload that cannot be reached")
+	}
+}

@@ -30,6 +30,15 @@
 // A build that requires a platform to be verified fails on any status but
 // verified, and also when a rule of [Rules] has no line at all.
 //
+// # Optional interfaces
+//
+// [RulePorts], [RuleNoNetwork] and [RuleNoNetworkBroken] are for an
+// [isolation.NoNetworkPlatform], and [RuleFollowLogs] is for instances that are
+// an [isolation.LogFollower]. Without the interface a rule is not run: its line
+// says not_verified, [Run] makes no subtest for it and [Check] returns no
+// result, so that a platform from before the interface still passes. A build
+// that requires one of these rules requires its result or its "verified" line.
+//
 // # The gateway token
 //
 // In every rule, everything the platform returns is searched for the gateway
@@ -50,5 +59,6 @@
 // # Fake
 //
 // [NewFake] is a Platform that keeps everything in memory. It runs no process
-// and isolates nothing; it is for testing code that uses a Platform.
+// and isolates nothing; it is for testing code that uses a Platform. It has both
+// optional interfaces, and [Fake.Basic] returns it without them.
 package isolationtest

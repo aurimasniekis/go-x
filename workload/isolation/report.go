@@ -75,6 +75,9 @@ type Report struct {
 	// it is given waives anything.
 	Waivers []Waiver  `json:"waivers,omitempty"`
 	At      time.Time `json:"at"`
+	// NoNetwork says that the workload has no network. Set it from what was
+	// built and read back, never from what was asked for.
+	NoNetwork bool `json:"no_network,omitempty"`
 }
 
 // Profile is what a caller demands. The zero Profile demands every guarantee.
@@ -103,10 +106,17 @@ func (r Report) WithWaivers(p Profile) Report {
 
 // Check returns nil only if the support state of the report is allowed by p,
 // every waiver of p is valid, and each guarantee of [Guarantees] that p does
-// not waive is Enforced by configuration or probe. A guarantee with more than
+// not waive (and that a report with NoNetwork can have, see below) is Enforced by configuration or probe. A guarantee with more than
 // one finding must satisfy that in every one of them, and a guarantee with no
 // finding is refused. A finding for a guarantee that this version does not
 // know, as a newer platform may report, must satisfy the same.
+//
+// With r.NoNetwork there is no gateway: Check does not demand
+// [GatewayReachable], [ArrivalIdentity] and [NoRouting], and refuses a report
+// that has a finding for one of them, since it contradicts itself; a waiver
+// does not change that. The other guarantees are demanded as always, and a
+// waiver still needs its reason. A caller that asked for a network or for none
+// compares r.NoNetwork with what it asked for: Check cannot.
 //
 // Check does not look at Report.At: how old a report may be is the caller's
 // decision.
@@ -130,14 +140,26 @@ func (r Report) Check(p Profile) error {
 	}
 
 	for _, g := range guarantees() {
-		if reason, waived := p.Waive[g]; waived {
-			if strings.IndexFunc(reason, isWord) < 0 {
+		reason, waived := p.Waive[g]
+		if waived && strings.IndexFunc(reason, isWord) < 0 {
+			problems = append(problems, Problem{
+				Guarantee: g,
+				Reason:    "waived without a reason",
+				Remedy:    "give the reason in Profile.Waive, or remove the waiver",
+			})
+			continue
+		}
+		if r.NoNetwork && ofGateway(g) {
+			if slices.ContainsFunc(r.Findings, func(f Finding) bool { return f.Guarantee == g }) {
 				problems = append(problems, Problem{
 					Guarantee: g,
-					Reason:    "waived without a reason",
-					Remedy:    "give the reason in Profile.Waive, or remove the waiver",
+					Reason:    "is in the report of a workload without a network",
+					Remedy:    "report no gateway guarantee without a network",
 				})
 			}
+			continue
+		}
+		if waived {
 			continue
 		}
 		if problem, ok := r.problem(g); ok {
@@ -172,6 +194,12 @@ func (r Report) Check(p Profile) error {
 		return nil
 	}
 	return &RefusedError{Platform: r.Platform, Problems: problems}
+}
+
+// ofGateway reports whether g says something about the gateway, which a
+// workload without a network does not have.
+func ofGateway(g Guarantee) bool {
+	return g == GatewayReachable || g == ArrivalIdentity || g == NoRouting
 }
 
 // isWord reports whether r is part of a word. A reason needs at least one such

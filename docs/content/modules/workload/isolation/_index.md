@@ -43,6 +43,21 @@ profile := isolation.Profile{Waive: map[isolation.Guarantee]string{
 }}
 ```
 
+A workload that needs no network runs on a platform that is also an
+`isolation.NoNetworkPlatform`. Its report has `NoNetwork` true, and `Check`
+then demands no `gateway.*` guarantee and refuses a finding for one:
+
+```go
+offline, ok := platform.(isolation.NoNetworkPlatform)
+if !ok {
+    return errors.New("this platform cannot run a workload without a network")
+}
+instance, err := offline.PrepareNoNetwork(ctx, launch) // no Ports, DNS, Subnet or GatewayToken
+```
+
+An instance that is an `isolation.LogFollower` streams its output with
+`FollowLogs`. A wrapper hides both interfaces unless it has their methods.
+
 A platform closes `Broken` when the isolation of a running workload is lost or
 cannot be confirmed. `Wait` then matches `isolation.ErrBroken`, and also
 `isolation.ErrStopUnconfirmed` when the workload may still run.

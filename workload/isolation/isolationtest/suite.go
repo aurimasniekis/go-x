@@ -41,6 +41,22 @@ type Fixture struct {
 	// must be Unreachable, and at least one not.
 	Breaks []Change
 
+	// NoNetworkChanges happen to a workload without a network, such as a
+	// network attached to it. Each is applied to a prepared workload, where it
+	// must make Start refuse, and to a running one, where it must close Broken;
+	// an Unreachable one only to a running one. At least one must not be
+	// Unreachable. Only a platform that is an isolation.NoNetworkPlatform
+	// needs them.
+	NoNetworkChanges []Change
+
+	// Write makes the process of a running workload generation write stdout to
+	// its standard output and stderr to its standard error, each a line that
+	// ends in a newline. Exit makes that process end by itself, as when its
+	// command is done. Both return once that is done. RuleFollowLogs needs
+	// both, and RuleNoNetwork needs Exit.
+	Write func(ctx context.Context, l isolation.Launch, stdout, stderr string) error
+	Exit  func(ctx context.Context, l isolation.Launch) error
+
 	// Restart returns a Platform on the same system with none of the first
 	// one's memory, as after a restart of the program.
 	Restart func() isolation.Platform
@@ -174,8 +190,31 @@ const (
 	// Fixture.HostRoutesBack, a probe.BoundConnect and a probe.UDP one will
 	// do), and an Enforced
 	// isolation.NoVsock a probe.VsockAny one, as Finding.Probes says. The suite
-	// reads what the platform reports; it cannot see the probe run.
+	// reads what the platform reports; it cannot see the probe run. The reports
+	// of a workload without a network are read too.
 	RuleProbes Rule = "probes"
+	// RulePorts: a Launch.Ports that is empty and not nil is refused, by
+	// Prepare and PrepareNoNetwork, and leaves nothing. It needs an
+	// isolation.NoNetworkPlatform: platforms from before it take such a list
+	// for the default ports.
+	RulePorts Rule = "ports"
+	// RuleNoNetwork: ValidateNoNetwork and PrepareNoNetwork report NoNetwork,
+	// pass the profile and have no gateway finding; Validate and Prepare do
+	// not report NoNetwork. A profile that excludes the platform's support
+	// state is refused. Ports, DNS, a subnet or a gateway token are each
+	// refused and leave nothing. A workload that starts, ends and is closed or
+	// swept leaves nothing. It needs an isolation.NoNetworkPlatform.
+	RuleNoNetwork Rule = "no-network"
+	// RuleNoNetworkBroken: each of Fixture.NoNetworkChanges makes Start refuse
+	// for a prepared workload without a network and breaks a running one, as
+	// RuleStartRefuses and RuleBroken require. It needs an
+	// isolation.NoNetworkPlatform.
+	RuleNoNetworkBroken Rule = "no-network-broken"
+	// RuleFollowLogs: FollowLogs fails before Start; it writes the output so
+	// far and the output that comes later, each once and to its own writer; it
+	// returns nil when the workload has ended, and an error when its context
+	// ends first. It needs instances that are an isolation.LogFollower.
+	RuleFollowLogs Rule = "follow-logs"
 )
 
 // Rules returns every rule, in the order the suite runs them.
@@ -183,6 +222,7 @@ func Rules() []Rule {
 	return []Rule{
 		RulePreflight, RuleWaivers, RuleFailedSteps, RuleClose, RuleStartRefuses,
 		RuleBroken, RuleGenerations, RuleSweep, RuleTarget, RuleToken, RuleProbes,
+		RulePorts, RuleNoNetwork, RuleNoNetworkBroken, RuleFollowLogs,
 	}
 }
 
@@ -233,13 +273,22 @@ func (r Result) String() string {
 // It must not call t.Parallel: the rules of a platform run one after another.
 // A subtest fails on a violation and is skipped when its rule is not verified.
 //
+// A rule for an optional interface that the platform does not have, as an
+// earlier rule showed, gets no subtest: its line is logged on t, with
+// not_verified.
+//
 // newPlatform should set Fixture.Unavailable rather than skip the test itself;
 // if it skips, the rule is still reported as not verified.
 func Run(t *testing.T, newPlatform func(t *testing.T) Fixture) {
 	t.Helper()
+	seen := &support{}
 	for _, rule := range Rules() {
+		if why := seen.lacks(rule); why != "" {
+			t.Log(Result{Rule: rule, Missing: []string{why}}.String())
+			continue
+		}
 		t.Run(string(rule), func(t *testing.T) {
-			res := evaluate(t, rule, newPlatform)
+			res := evaluate(t, rule, newPlatform, seen)
 			t.Log(res.String())
 			for _, v := range res.Violations {
 				t.Errorf("%s: %s", rule, v)
@@ -253,12 +302,21 @@ func Run(t *testing.T, newPlatform func(t *testing.T) Fixture) {
 
 // Check runs the same rules as [Run] and returns the results instead of failing
 // t, for a caller that judges them itself. It logs the line of each rule.
+//
+// A rule for an optional interface that the platform does not have has no
+// result; only its line, with not_verified, is logged. A caller that requires
+// such a rule requires a result for it.
 func Check(t *testing.T, newPlatform func(t *testing.T) Fixture) []Result {
 	t.Helper()
 	var results []Result
+	seen := &support{}
 	for _, rule := range Rules() {
+		if why := seen.lacks(rule); why != "" {
+			t.Log(Result{Rule: rule, Missing: []string{why}}.String())
+			continue
+		}
 		t.Run(string(rule), func(t *testing.T) {
-			res := evaluate(t, rule, newPlatform)
+			res := evaluate(t, rule, newPlatform, seen)
 			t.Log(res.String())
 			results = append(results, res)
 		})
@@ -270,8 +328,54 @@ func Check(t *testing.T, newPlatform func(t *testing.T) Fixture) []Result {
 	return results
 }
 
+// support is which optional interfaces the platform of one run of the suite
+// has shown to have. Nothing is lacking before that.
+type support struct {
+	mu                  sync.Mutex
+	platform, noNetwork bool // a platform was seen; it had no-network
+	instance, follow    bool // an instance was seen; one could be followed
+}
+
+func (s *support) sawPlatform(p isolation.Platform) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := p.(isolation.NoNetworkPlatform)
+	s.platform, s.noNetwork = true, s.noNetwork || ok
+}
+
+func (s *support) sawInstance(in isolation.Instance) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := in.(isolation.LogFollower)
+	s.instance, s.follow = true, s.follow || ok
+}
+
+const (
+	noNetworkLacking = "the platform is no isolation.NoNetworkPlatform"
+	followLacking    = "the instances of the platform are no isolation.LogFollower"
+)
+
+// lacks says why rule is not for this platform, or returns "".
+func (s *support) lacks(rule Rule) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch rule {
+	case RulePorts, RuleNoNetwork, RuleNoNetworkBroken:
+		if s.platform && !s.noNetwork {
+			return noNetworkLacking
+		}
+	case RuleFollowLogs:
+		if s.instance && !s.follow {
+			return followLacking
+		}
+	case RulePreflight, RuleWaivers, RuleFailedSteps, RuleClose, RuleStartRefuses,
+		RuleBroken, RuleGenerations, RuleSweep, RuleTarget, RuleToken, RuleProbes:
+	}
+	return ""
+}
+
 // evaluate runs one rule.
-func evaluate(t *testing.T, rule Rule, newPlatform func(t *testing.T) Fixture) (res Result) {
+func evaluate(t *testing.T, rule Rule, newPlatform func(t *testing.T) Fixture, seen *support) (res Result) {
 	t.Helper()
 	res.Rule = rule
 	done := false
@@ -290,7 +394,7 @@ func evaluate(t *testing.T, rule Rule, newPlatform func(t *testing.T) Fixture) (
 		if f.Timeout <= 0 {
 			f.Timeout = time.Minute
 		}
-		r := &run{t: t, f: f, res: &res, tokens: &tokens{}}
+		r := &run{t: t, f: f, res: &res, tokens: &tokens{}, seen: seen}
 		r.watch()
 		r.check(rule)
 		// A token may have been given after a message that quotes it.
@@ -310,6 +414,7 @@ type run struct {
 	f      Fixture
 	res    *Result
 	tokens *tokens // the gateway tokens that the platform was given
+	seen   *support
 
 	mu sync.Mutex // guards res: the platform is watched from any goroutine
 }
