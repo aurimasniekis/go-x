@@ -47,6 +47,10 @@ func TestRevalidateFollowsTheAge(t *testing.T) {
 		opts       []egress.Option
 		want       time.Duration
 	}{
+		"plain live values":            {main, stop, nil, 25 * time.Second},
+		"a longer age than its own":    {egress.Aged(main, time.Hour), stop, nil, 25 * time.Second},
+		"a longer one than the other":  {main, egress.Aged(loaded(t, c, 5*time.Second, emergency(t)), time.Hour), nil, 5 * time.Second},
+		"a shorter age than its own":   {egress.Aged(main, 20*time.Second), stop, nil, 5 * time.Second},
 		"what is left of the shorter":  {egress.Aged(main, 40*time.Second), egress.Aged(stop, 10*time.Minute), nil, 25 * time.Second},
 		"either way round":             {egress.Aged(main, 40*time.Second), egress.Aged(loaded(t, c, 5*time.Second, emergency(t)), 5*time.Second), nil, 5 * time.Second},
 		"never over the ceiling":       {egress.Aged(loaded(t, c, time.Hour, allowed), time.Hour), egress.Aged(stop, 10*time.Minute), nil, time.Minute},
@@ -90,6 +94,29 @@ func TestAgeThatCannotBe(t *testing.T) {
 	}
 	if _, err := egress.New(good, good, egress.WithRevalidate(time.Millisecond)); !errors.Is(err, egress.ErrInvalidOption) {
 		t.Errorf("WithRevalidate below a second: %v", err)
+	}
+}
+
+// A zero live.Value states no positive age, and no declared one replaces that.
+func TestZeroLiveValue(t *testing.T) {
+	t.Parallel()
+	good := serve(emergency(t))
+	zero := &live.Value[*egress.Rules]{}
+	for name, bad := range map[string]egress.Source{"plain": zero, "aged": egress.Aged(zero, time.Minute)} {
+		for _, pair := range [][2]egress.Source{{bad, good}, {good, bad}} {
+			if _, err := egress.New(pair[0], pair[1]); !errors.Is(err, egress.ErrInvalidOption) {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		d, err := egress.New(good, good, egress.WithDomains(func(gateway.Identity) (egress.Source, error) {
+			return bad, nil
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Decide(t.Context(), requestOp("GET", "/"), true); !errors.Is(err, egress.ErrPolicyUnavailable) {
+			t.Errorf("%s as a domain: %v", name, err)
+		}
 	}
 }
 

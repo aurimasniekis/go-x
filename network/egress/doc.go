@@ -16,8 +16,9 @@
 // response ([ObligationResponseLimit]). [Rules.Warnings] names rules that
 // compile but probably do not do what was meant.
 //
-// State the maximum age of every source with [Aged]: without it open flows are
-// decided again every second.
+// Open flows are decided again by the age of the rules, which a *live.Value
+// states itself. For a source that is not an [AgedSource], state it with
+// [Aged]: without it open flows are decided again every second.
 //
 // Every failure refuses: rules that are missing or stale, a rule that fails, an
 // obligation this package does not know, and an approval store that does not

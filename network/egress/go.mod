@@ -9,7 +9,7 @@ require (
 	github.com/aurimasniekis/go-x/credential/core v0.1.0
 	github.com/aurimasniekis/go-x/gateway/core v0.3.2
 	github.com/aurimasniekis/go-x/policy/core v0.1.0
-	github.com/aurimasniekis/go-x/policy/live v0.1.0
+	github.com/aurimasniekis/go-x/policy/live v0.2.0
 	github.com/expr-lang/expr v1.18.2
 )
 
