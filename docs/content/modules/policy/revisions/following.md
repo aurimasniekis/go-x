@@ -93,10 +93,18 @@ Do not call its `Run`: `doc.Run` does. Activate with `doc.Validate`, so that the
 same check decides what may be activated and what may be loaded.
 
 In a process without the database, pass a `*revisions.Client` and leave
-`WithFollowerID` out: see [distributing versions](distribution.md). With
-`WithWait`, keep the wait below both the maximum age and the load timeout of
-`policy/live` (10 seconds by default). Only the first is checked. An application
-that never asks `Converged` gives `WithoutReports`.
+`WithFollowerID` out: see [distributing versions](distribution.md). An
+application that never asks `Converged` gives `WithoutReports`.
+
+With `WithWait`, keep **twice the wait plus the load interval below the maximum
+age**. A value that only waits for news is confirmed once per wait and interval,
+and its age counts from the start of the wait that confirmed it. With the default
+interval, a quarter of the maximum age, the wait must be below three eighths of
+it (22 seconds for 1 minute), and `NewLive` checks that. With your own
+`live.WithInterval` it cannot see the length and checks only that twice the wait
+is below the maximum age. The load timeout of `policy/live` must be longer than
+the wait: `NewLive` sets it to the wait plus 10 seconds, and one of your own is
+not checked.
 
 A `Live` is one document. Documents that must change together belong in one, or
 see below.
@@ -109,6 +117,62 @@ return 0 if nothing outlives a decision. Several `Live` values may share one
 target. Its `Pending` then counts for all of them, so open work under one
 document can delay the `Done` of another.
 
+A decision that is under way while `Invalidate` runs is easy to miss: it read
+`Get` before the swap and records its result after `Invalidate` returned, so
+`Pending` does not count it and the report says done while it runs under the old
+revision. Make it again, for example with a generation number:
+
+```go
+type gate struct {
+    mu  sync.Mutex
+    gen uint64 // raised by Invalidate
+    // open holds the generation each open flow was decided in.
+    open map[string]uint64
+}
+
+func (g *gate) invalidate() {
+    g.mu.Lock()
+    defer g.mu.Unlock()
+    g.gen++ // and see that every flow of an older one is decided again
+}
+
+func (g *gate) pending() (n int) {
+    g.mu.Lock()
+    defer g.mu.Unlock()
+    for _, gen := range g.open {
+        if gen < g.gen {
+            n++
+        }
+    }
+    return n
+}
+
+func (g *gate) decide(flow string, doc *revisions.Live[Rules], allowed func(Rules) bool) (bool, error) {
+    for {
+        g.mu.Lock()
+        gen := g.gen // before Get
+        g.mu.Unlock()
+        rules, err := doc.Value().Get()
+        if err != nil {
+            return false, err
+        }
+        ok := allowed(rules.Value)
+        g.mu.Lock()
+        if gen != g.gen { // Invalidate ran meanwhile
+            g.mu.Unlock()
+            continue
+        }
+        if ok {
+            g.open[flow] = gen
+        } else {
+            delete(g.open, flow)
+        }
+        g.mu.Unlock()
+        return ok, nil
+    }
+}
+```
+
 The order is fixed:
 
 1. load and compile; on an error nothing changes,
@@ -120,7 +184,9 @@ The order is fixed:
 Until `Invalidate` returns, the revision is not reported as applied and no later
 one is passed to it. One that never returns leaves the process *Behind* for
 good. A panic in `Invalidate` or `Pending` is not recovered and ends the
-process. A panic in `compile` during a load is recovered by `policy/live` and
+process. A `Pending` that never returns stops the reports and keeps `doc.Run`
+from returning. A callback of your own on `doc.Value().OnChange` must not block
+either: it can keep `Invalidate` from being called. A panic in `compile` during a load is recovered by `policy/live` and
 counts as a failed load; in `Validate` it reaches the caller.
 
 ### What to expect

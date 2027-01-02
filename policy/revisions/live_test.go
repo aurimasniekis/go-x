@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	osexec "os/exec"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -444,6 +446,276 @@ func TestLiveReportInterval(t *testing.T) {
 					t.Fatalf("%d reports", len(calls))
 				}
 			})
+		})
+	}
+}
+
+// stepClock is the clock of the test bubble, set off by a step.
+type stepClock struct{ step atomic.Int64 }
+
+func (c *stepClock) Now() time.Time                         { return time.Now().Add(time.Duration(c.step.Load())) }
+func (c *stepClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+func TestLiveClockSetBack(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeSource{seq: 1, content: "a"}
+		c := &stepClock{}
+		runLive(t, newLive(t, f, revisions.WithLiveClock(c)), idle())
+		time.Sleep(20 * time.Second)
+		c.step.Store(int64(-time.Hour))
+		before := len(f.calls())
+		time.Sleep(time.Minute)
+		calls := f.calls()[before:]
+		if len(calls) < 7 {
+			t.Fatalf("%d reports in the minute after the clock was set back", len(calls))
+		}
+		for i := 1; i < len(calls); i++ {
+			if d := calls[i].Sub(calls[i-1]); d != 7500*time.Millisecond {
+				t.Errorf("report %d came %v after the one before", i, d)
+			}
+		}
+	})
+}
+
+// A revision is reported as soon as Invalidate returns, not at the next look.
+func TestLiveAppliedReportedAtOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeSource{seq: 1, content: "a"}
+		var applied, reported atomic.Int64
+		f.onSend = func(r revisions.Follower) {
+			if r.Sequence == 2 {
+				reported.CompareAndSwap(0, time.Now().UnixNano())
+			}
+		}
+		l := newLive(t, f)
+		runLive(t, l, revisions.Target{
+			Invalidate: func() {
+				if l.Value().Status().Sequence == 2 {
+					time.Sleep(1234 * time.Millisecond) // off the beat of the looks
+					applied.Store(time.Now().UnixNano())
+				}
+			},
+			Pending: func() int { return 0 },
+		})
+		time.Sleep(5 * time.Second)
+		f.set(2, "b")
+		time.Sleep(10 * time.Second)
+		if a, r := applied.Load(), reported.Load(); a == 0 || r != a {
+			t.Errorf("reported %v after it was applied", time.Duration(r-a))
+		}
+	})
+}
+
+// A failed report is tried again long before the next one is due.
+func TestLiveFailedReportRetriedEarly(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeSource{seq: 1, content: "a"}
+		runLive(t, newLive(t, f, revisions.WithReportInterval(20*time.Second)), idle())
+		time.Sleep(5 * time.Second)
+		f.mu.Lock()
+		f.reportErr = errors.New("away")
+		f.mu.Unlock()
+		before := len(f.calls())
+		time.Sleep(20 * time.Second) // the one that is due fails
+		calls := f.calls()[before:]
+		if len(calls) < 2 {
+			t.Fatalf("%d attempts", len(calls))
+		}
+		if d := calls[1].Sub(calls[0]); d > time.Second {
+			t.Errorf("tried again after %v", d)
+		}
+	})
+}
+
+// lingering is a Source whose Report takes a while to end with its context.
+type lingering struct {
+	*fakeSource
+	ended atomic.Bool
+}
+
+func (s *lingering) Report(ctx context.Context, _ revisions.Follower) error {
+	<-ctx.Done()
+	time.Sleep(3 * time.Second)
+	s.ended.Store(true)
+	return ctx.Err()
+}
+
+func TestLiveRunWaitsForReport(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := &lingering{fakeSource: &fakeSource{seq: 1, content: "a"}}
+		l := newLive(t, s)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- l.Run(ctx, idle()) }()
+		time.Sleep(time.Second)
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run = %v", err)
+		}
+		if !s.ended.Load() {
+			t.Error("Run returned while a report was under way")
+		}
+	})
+}
+
+func TestLivePendingDoesNotReturn(t *testing.T) {
+	t.Parallel()
+	for name, exit := range map[string]bool{"blocks": false, "goexit": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				f := &fakeSource{seq: 1, content: "a"}
+				l := newLive(t, f)
+				release := make(chan struct{})
+				var stuck atomic.Bool
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+				go func() {
+					done <- l.Run(ctx, revisions.Target{Invalidate: func() {}, Pending: func() int {
+						if !stuck.Load() {
+							return 0
+						}
+						if exit {
+							runtime.Goexit()
+						}
+						<-release
+						return 0
+					}})
+				}()
+				time.Sleep(2 * time.Second)
+				stuck.Store(true)
+				time.Sleep(2 * time.Second)
+				f.set(2, "b")
+				time.Sleep(time.Minute)
+				wantReport(t, f, 1, 0, "")
+				cancel()
+				synctest.Wait()
+				returned := false
+				select {
+				case err := <-done:
+					returned = true
+					if !errors.Is(err, context.Canceled) {
+						t.Errorf("Run = %v", err)
+					}
+				default:
+				}
+				// Only a Pending that blocks keeps Run from returning.
+				if returned != exit {
+					t.Errorf("Run returned: %t", returned)
+				}
+				if !returned {
+					close(release)
+					if err := <-done; !errors.Is(err, context.Canceled) {
+						t.Errorf("Run = %v", err)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A callback of the application on the Value that blocks holds up Invalidate.
+func TestLiveForeignCallbackBlocks(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeSource{seq: 1, content: "a"}
+		l := newLive(t, f)
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		l.Value().OnChange(func(s live.Snapshot[string]) {
+			if s.Sequence == 2 {
+				<-release
+			}
+		})
+		var told atomic.Int64
+		runLive(t, l, revisions.Target{Invalidate: func() { told.Add(1) }, Pending: func() int { return 0 }})
+		time.Sleep(2 * time.Second)
+		f.set(2, "b")
+		time.Sleep(time.Minute)
+		if s, err := l.Value().Get(); err != nil || s.Sequence != 2 || told.Load() != 1 {
+			t.Errorf("Get = %d, %v; told %d times", s.Sequence, err, told.Load())
+		}
+		wantReport(t, f, 1, 0, "")
+	})
+}
+
+// A load error that joins ErrUnchanged with another one confirms the document.
+func TestLiveJoinedUnchangedConfirms(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeSource{seq: 1, content: "a"}
+		l := newLive(t, f)
+		runLive(t, l, idle())
+		time.Sleep(2 * time.Second)
+		f.failLoads(errors.Join(revisions.ErrUnchanged, errors.New("and broken")))
+		time.Sleep(5 * time.Minute)
+		if _, err := l.Value().Get(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// A long wait with nothing new must not make the value stale.
+func TestLiveLongWaitStaysFresh(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s, _, _ := newFollowed(t)
+		publish(t, s, "rules", "v1")
+		srv := httptest.NewTestServer(t, revisions.Handler(s, func(*http.Request) (string, error) { return "two", nil }))
+		c, err := revisions.NewClient(srv.URL, srv.Client(), revisions.WithWait(20*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := revisions.NewLive(c, "rules", compileText, revisions.WithValueOptions(live.WithMaxAge(time.Minute)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		runLive(t, l, idle())
+		time.Sleep(2 * time.Second)
+		stale := 0
+		for range 600 {
+			time.Sleep(time.Second)
+			if _, err := l.Value().Get(); err != nil {
+				stale++
+			}
+		}
+		if stale != 0 {
+			t.Errorf("refused in %d of 600 seconds: %v", stale, l.Value().Status().LastError)
+		}
+	})
+}
+
+func TestNewLiveWait(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		wait, maxAge, interval time.Duration
+		ok                     bool
+	}{
+		"default interval":          {22 * time.Second, time.Minute, 0, true},
+		"default interval, reached": {22500 * time.Millisecond, time.Minute, 0, false},
+		"own interval":              {29 * time.Second, time.Minute, time.Second, true},
+		"own interval, twice":       {30 * time.Second, time.Minute, time.Second, false},
+		"no wait":                   {0, 10 * time.Nanosecond, 0, true},
+		"huge wait":                 {math.MaxInt64, time.Minute, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, err := revisions.NewClient("http://example.com", nil, revisions.WithWait(tc.wait))
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := []live.Option{live.WithMaxAge(tc.maxAge)}
+			if tc.interval != 0 {
+				opts = append(opts, live.WithInterval(tc.interval))
+			}
+			_, err = revisions.NewLive(c, "rules", compileText, revisions.WithValueOptions(opts...))
+			if (err == nil) != tc.ok || (err != nil && !errors.Is(err, revisions.ErrInvalidOption)) {
+				t.Errorf("NewLive = %v", err)
+			}
 		})
 	}
 }

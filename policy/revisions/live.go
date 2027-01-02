@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,11 +22,15 @@ const (
 	maxReportCheck = time.Second
 	// reportTimeout is the longest one report of a [Live] may take.
 	reportTimeout = 10 * time.Second
+	// loadGrace is how much longer than the wait of a Client a load may take.
+	loadGrace = 10 * time.Second
 )
 
 // Source is where a [Live] gets its document and reports about it: a *[Store]
 // in the process that has the database, a *[Client] in every other one. Both
-// functions must return when ctx is done.
+// functions must return when ctx is done. A load error for which
+// errors.Is(err, [ErrUnchanged]) is true confirms the held document, also when
+// it joins that with another error: a Source of your own must not join them.
 type Source interface {
 	// Loader returns [Store.Load] of name, or what behaves like it.
 	Loader(name string) func(ctx context.Context, have Head) (Revision, Head, error)
@@ -47,11 +52,21 @@ func (s *Store) Loader(name string) func(ctx context.Context, have Head) (Revisi
 // functions are required and must be safe for concurrent use: several Live
 // values may share one Target. Neither may block for long.
 //
+// A decision can be under way while Invalidate runs: made from what
+// [live.Value.Get] returned before, and recorded only after Invalidate
+// returned. Nothing here sees it, so the Target must: make it again, or count
+// it in Pending. One way is a generation number that Invalidate raises: read it
+// before Get, and record the decision only if it is still the same, under the
+// lock that Invalidate raises it with.
+//
 // Until Invalidate returns, the new revision is not reported as applied, and
 // no later revision is passed to it. If it never returns, or calls
 // runtime.Goexit, that revision is never reported as applied. A panic in
 // Invalidate or Pending is not recovered and ends the process, before the
-// revision or the count at hand is reported.
+// revision or the count at hand is reported. A Pending that never returns stops
+// the reports and keeps [Live.Run] from returning; one that calls
+// runtime.Goexit ends the reports without a word. Either way nothing newer is
+// reported.
 type Target struct {
 	// Invalidate makes everything that was decided under an older revision be
 	// decided again. It is called after [live.Value.Get] returns the new
@@ -185,9 +200,16 @@ type Live[T any] struct {
 // The error wraps [ErrInvalidOption]: a nil source or compile, an invalid
 // name, no [WithFollowerID] although the source is not a *[Client], a maximum
 // age above [MaxFollowerAge] unless [WithoutReports] is given, a report
-// interval or the [WithWait] of a Client not below the maximum age, or an
-// option that policy/live refuses. A [WithWait] must also be shorter than the
-// load timeout (live.WithLoadTimeout), which is not checked.
+// interval not below the maximum age, a [WithWait] of a Client that is too
+// long, or an option that policy/live refuses.
+//
+// For a Client with a [WithWait], the load timeout (live.WithLoadTimeout) is
+// the wait plus 10 seconds unless [WithValueOptions] sets one, which must be
+// longer than the wait; that is not checked. Twice the wait plus the load
+// interval (live.WithInterval) must be below the maximum age, or a value that
+// is only waiting for news goes stale. With the default interval, a quarter of
+// the maximum age, that is checked; with one of your own, whose length cannot
+// be seen here, only that twice the wait is below the maximum age.
 func NewLive[T any](source Source, name string,
 	compile func(ctx context.Context, name string, content []byte) (T, error),
 	opts ...LiveOption,
@@ -215,7 +237,17 @@ func NewLive[T any](source Source, name string,
 		return nil, fmt.Errorf("%w: a source that is not a Client needs WithFollowerID or WithoutReports", ErrInvalidOption)
 	}
 	l := &Live[T]{name: name, source: source, compile: compile, applies: make(chan struct{}, 1)}
-	value, err := live.New(l.loader(), append(c.value, live.WithClock(c.clock))...)
+	var valueOpts []live.Option
+	wait := time.Duration(0)
+	if isClient {
+		wait = client.wait
+	}
+	if wait > 0 {
+		// First, so that one of the caller wins.
+		valueOpts = append(valueOpts, live.WithLoadTimeout(min(wait, math.MaxInt64-loadGrace)+loadGrace))
+	}
+	valueOpts = append(append(valueOpts, c.value...), live.WithClock(c.clock))
+	value, err := live.New(l.loader(), valueOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidOption, err)
 	}
@@ -228,15 +260,34 @@ func NewLive[T any](source Source, name string,
 		return nil, fmt.Errorf("%w: report interval is not below the maximum age", ErrInvalidOption)
 	case !c.noReports && maxAge > MaxFollowerAge:
 		return nil, fmt.Errorf("%w: maximum age is above MaxFollowerAge", ErrInvalidOption)
-	case isClient && client.wait >= maxAge:
-		return nil, fmt.Errorf("%w: WithWait is not below the maximum age", ErrInvalidOption)
+	}
+	if wait > 0 {
+		// What a value can age by: a wait, the interval, and another wait.
+		var interval time.Duration // unknown, but above 0
+		if defaultInterval(l.loader(), valueOpts) {
+			interval = maxAge / 4
+		}
+		if wait >= maxAge-wait-interval {
+			return nil, fmt.Errorf("%w: twice the WithWait plus the load interval is not below the maximum age",
+				ErrInvalidOption)
+		}
 	}
 	l.cfg, l.value = c, value
 	return l, nil
 }
 
+// defaultInterval reports whether opts, which live.New takes, leave the load
+// interval at its default. policy/live does not say, but it refuses an interval
+// of 0 that no later option replaces.
+func defaultInterval[T any](load live.Loader[T], opts []live.Option) bool {
+	_, err := live.New(load, append([]live.Option{live.WithInterval(0)}, opts...)...)
+	return err != nil
+}
+
 // Value is the value that readers use. Use its Get, GetFresh, Kick, Status and
-// MaxAge. Do not call its Run: [Live.Run] does. The Revision of a snapshot is
+// MaxAge. Do not call its Run: [Live.Run] does. A callback added with its
+// OnChange must not block: it can keep [Target.Invalidate] from ever being
+// called. The Revision of a snapshot is
 // the [Head.Digest] of the document it was compiled from, and its Sequence the
 // [Head.Sequence].
 func (l *Live[T]) Value() *live.Value[T] { return l.value }
@@ -265,7 +316,8 @@ func (l *Live[T]) Applied() Head {
 // wrapping ctx.Err(). Failed loads and reports do not stop it. It may be called
 // once; a second call, or a t without both functions, is an error wrapping
 // [ErrInvalidOption]. A call of t.Invalidate that is under way when ctx ends
-// is not waited for.
+// is not waited for. The reports are: Run does not return while a call of
+// t.Pending, or a Report of a source that ignores its context, is under way.
 //
 // It reports at once, and after that when a revision was applied, when Pending
 // reaches or leaves 0, when the error changes, and at the report interval. All
@@ -393,6 +445,10 @@ func (l *Live[T]) report(ctx context.Context, t Target) {
 	for {
 		f := l.follower(t)
 		start := l.cfg.clock.Now()
+		if start.Before(at) {
+			// The clock was set back: the age of the last report is unknown.
+			at = time.Time{}
+		}
 		due := failures > 0 || at.IsZero() || start.Sub(at) >= l.cfg.interval ||
 			f.Sequence != sent.Sequence || f.Digest != sent.Digest || f.Error != sent.Error ||
 			(f.Pending == 0) != (sent.Pending == 0)
