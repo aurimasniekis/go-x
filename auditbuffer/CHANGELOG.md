@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/auditbuffer/v0.1.0...auditbuffer/v0.2.0) (2027-01-02)
+
+
+### Features
+
+* **auditbuffer:** add Buffer.Flush to deliver on demand and drain on shutdown ([#704](https://github.com/aurimasniekis/go-x/issues/704)) ([0a71271](https://github.com/aurimasniekis/go-x/commit/0a712718fe83fb681dc9f95e1515dbaa16b0f1b5))
+
 ## 0.1.0 (2027-01-01)
 
 
