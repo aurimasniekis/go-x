@@ -83,8 +83,12 @@ func (d *Decider) weigh(ctx context.Context, rules current, op gateway.Operation
 		// Nobody is named to approve it.
 		return r, refuse(CodeDenied, "denied by policy"), nil
 	}
-	// Before any approval is looked at, so that none is spent on an upgrade
-	// that cannot run.
+	// Before any approval is looked at, so that none is spent on what cannot
+	// run: a transform or an upgrade that is not carried out.
+	// gateway/core lets no transform of an endpoint name these.
+	if op.Endpoint != "" && r.responseHeaders.touches("location", "content-location", "refresh") {
+		return r, refuse(CodeTransform, "an endpoint does not change Location, Content-Location or Refresh"), nil
+	}
 	switch {
 	case !upgrade:
 	case !r.webSocket:
@@ -278,9 +282,9 @@ func satisfies(flow approvedFlow, now approval.Requirement, approvedAt, at time.
 	return true
 }
 
-// operation is what an approver agrees to: everything the Decider knows that
-// changes the effect. Of the request headers only what the rules set and remove
-// is part of it, not what the client sends.
+// operation is what an approver agrees to: what the Decider knows of the request
+// and of what the rules do to it and to its response. Of the request headers
+// only what the rules set and remove is part of it, not what the client sends.
 func (d *Decider) operation(op gateway.Operation, r ruling, body [32]byte) approval.Operation {
 	address := net.JoinHostPort(op.Host, strconv.Itoa(int(op.Port)))
 	parameters := map[string]any{
@@ -297,9 +301,16 @@ func (d *Decider) operation(op gateway.Operation, r ruling, body [32]byte) appro
 	if op.Endpoint != "" {
 		parameters["endpoint"] = op.Endpoint
 	}
+	// Only where there are any, so that an approval given without them still
+	// matches.
 	if !r.requestHeaders.empty() {
-		t := r.requestHeaders.transform()
-		parameters["request_headers"] = map[string]any{"set": t.Set, "remove": t.Remove}
+		parameters["request_headers"] = r.requestHeaders.parameters()
+	}
+	if !r.responseHeaders.empty() {
+		parameters["response_headers"] = r.responseHeaders.parameters()
+	}
+	if r.maxResponse != nil {
+		parameters["response_limit"] = *r.maxResponse
 	}
 	if op.Name != "" {
 		parameters["name"] = op.Name
@@ -326,10 +337,11 @@ func digestOf(v any) string {
 }
 
 // requestDigest tells the requests of a flow apart, without the body, together
-// with the credential and the request headers they were approved for.
+// with the credential, header transforms and response limit they were approved
+// for.
 func requestDigest(op gateway.Operation, r ruling) string {
 	return digestOf([]any{
 		op.Protocol, op.Endpoint, op.Host, op.Port, op.Scheme, op.Method, op.Path, op.Query,
-		r.credential, r.requestHeaders.transform(),
+		r.credential, r.requestHeaders.transform(), r.responseHeaders.transform(), r.maxResponse,
 	})
 }

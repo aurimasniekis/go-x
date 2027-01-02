@@ -49,6 +49,9 @@ emergency, err := live.New(loadEmergency, // ends in egress.CompileEmergency
     live.WithMaxAge(10*time.Second), live.WithInterval(2*time.Second))
 
 // State each maximum age: without it open flows are decided again every second.
+// With gateway/core up to 0.3.1, declare no longer age than the interval of
+// gateway.WithRevalidate, if yours is under a minute: a longer one makes open
+// flows be checked less often.
 decider, err := egress.New(
     egress.Aged(rules, live.DefaultMaxAge), egress.Aged(emergency, 10*time.Second),
     egress.WithApprovals(approvals))

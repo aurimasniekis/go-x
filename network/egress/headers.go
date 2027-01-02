@@ -109,6 +109,21 @@ func (h *headerTerms) transform() gateway.HeaderTransform {
 	return t
 }
 
+// parameters is the transform as an approver sees it.
+func (h *headerTerms) parameters() map[string]any {
+	t := h.transform()
+	return map[string]any{"set": t.Set, "remove": t.Remove}
+}
+
+// touches reports whether one of the folded names is set or removed.
+func (h *headerTerms) touches(keys ...string) bool {
+	return slices.ContainsFunc(keys, func(key string) bool {
+		_, set := h.set[key]
+		_, removed := h.remove[key]
+		return set || removed
+	})
+}
+
 // headerParameters reads {set: {name: value}, remove: [name]}.
 func headerParameters(p map[string]any) (set map[string]string, remove []string, err error) {
 	bad := func(key string) error { return fmt.Errorf("%w: bad parameter %q", errObligation, key) }
@@ -178,7 +193,10 @@ func fixedHeader(key string) bool {
 // against mistakes: a secret under another name is not recognized.
 func secretHeader(key string) bool {
 	squeezed := strings.ReplaceAll(key, "-", "")
-	for _, word := range []string{"token", "secret", "password", "passwd", "apikey", "credential", "authorization", "cookie"} {
+	for _, word := range []string{
+		"token", "secret", "password", "passwd", "passphrase", "apikey", "accesskey", "subscriptionkey",
+		"credential", "authorization", "cookie", "jwt", "bearer",
+	} {
 		if strings.Contains(squeezed, word) {
 			return true
 		}

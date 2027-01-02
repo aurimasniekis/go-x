@@ -40,7 +40,11 @@ tenant, err := egress.InspectionPolicy("tenant-acme", egress.InspectionSettings{
 | `disabled` | passthrough |
 
 An exception only leaves the destination to the other layers. A tunnel still
-needs a grant that asks for it.
+needs a grant that asks for it. An IPv4 address written as IPv6
+(`::ffff:192.0.2.9`) is refused as an exception.
+
+Two different demands give no decision, so a level below cannot turn off what a
+level above demands. Policy IDs must be unique across the whole set.
 
 ## Tunnel exceptions of the gateway
 
@@ -58,15 +62,15 @@ Both are needed, and neither tunnels anything alone. The gateway's list is the
 floor that its operator fixes in code: no published rule can tunnel what is not
 on it. The settings are policy, per level, and can change without a restart; a
 destination they newly except is tunneled only after the gateway's list has it
-too. Policy IDs must be unique across the whole set.
+too. The list is the union of all levels, so an exception of one tenant also
+applies to another tenant whose rules ask for a tunnel.
 
 ## A CONNECT to a host no rule names
 
 Where the connection will be inspected, a `CONNECT` is put to the guard layers
 only, so it **succeeds** for a host that no grant names. The requests inside it
 are decided one by one, and that is where such a host is refused. To refuse the
-connection itself, deny it on `network.connect` in a guard layer. Two different demands give no decision, so a level below cannot turn off what
-a level above demands.
+connection itself, deny it on `network.connect` in a guard layer.
 
 ## What happens
 
@@ -111,8 +115,9 @@ A tunnel is decided once, on the host and port, so it needs more:
 
 Write the host test before the request test. A rule that reads the request
 before it tests the host refuses every tunnel, not only those of its host. The
-refusal names the layer, policy and rule that stand against the tunnel, and the
-client sees that reason.
+client is told only that a rule has to see the request.
+[Explain](operating.md) names the layer, policy and rule that stand against the
+tunnel, in `Explanation.Tunnel`.
 
 A default of a grant policy does not count as a rule about the destination. A
 default deny of a guard policy does.

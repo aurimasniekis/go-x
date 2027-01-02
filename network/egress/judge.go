@@ -81,7 +81,7 @@ type blocker struct {
 	failed              bool   // it could not be evaluated without the request
 }
 
-// String names the rule, for the reason of a refusal.
+// String names the rule, for [Explanation.Tunnel].
 func (b *blocker) String() string {
 	if b.policy == "" {
 		return "the rules cannot be evaluated without the request"

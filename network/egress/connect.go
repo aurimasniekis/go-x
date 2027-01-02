@@ -68,7 +68,9 @@ func (d *Decider) connect(ctx context.Context, rules current, op gateway.Operati
 		return gateway.Verdict{}, err
 	}
 	if refused {
-		return refuse(CodeTunnel, "a tunnel is refused: "+inside.String()), nil
+		// The client is told no names of layers, policies or rules.
+		rules.record.refusedTunnel(inside.String())
+		return refuse(CodeTunnel, "a rule for this host has to see the request"), nil
 	}
 	return gateway.Verdict{Allow: true, Passthrough: true, AuditRequired: full.audit}, nil
 }

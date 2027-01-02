@@ -25,6 +25,11 @@ type Explanation struct {
 	// takes several: the guard layers alone, every layer and, before a tunnel,
 	// each grant policy on its own without the request.
 	Evaluations []Evaluation
+	// Tunnel says, for a tunnel refused because a rule would have to see the
+	// request, which layer, policy and rule that is, and mentions the order of
+	// conditions if the rule failed. It is "" otherwise. Verdict.Reason, which
+	// the client sees, names none of them.
+	Tunnel string
 }
 
 // Evaluation is one evaluation of one rule set.
@@ -68,7 +73,16 @@ func (e Explanation) Rules() []Rule {
 }
 
 // recorder keeps the evaluations of an Explain. A nil one keeps nothing.
-type recorder struct{ evaluations []Evaluation }
+type recorder struct {
+	evaluations []Evaluation
+	tunnel      string
+}
+
+func (r *recorder) refusedTunnel(why string) {
+	if r != nil {
+		r.tunnel = why
+	}
+}
 
 func (r *recorder) add(emergency bool, action string, trace *policy.Trace) {
 	if r == nil || trace == nil {
@@ -124,5 +138,5 @@ func (d *Decider) Explain(ctx context.Context, op gateway.Operation) (Explanatio
 	}
 	record := &recorder{}
 	verdict, err := d.decide(ctx, op, true, record)
-	return Explanation{Verdict: verdict, Evaluations: record.evaluations}, err
+	return Explanation{Verdict: verdict, Evaluations: record.evaluations, Tunnel: record.tunnel}, err
 }

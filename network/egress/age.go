@@ -35,9 +35,14 @@ type confirmed interface{ Status() live.Status }
 // [New] refuses a maxAge that is not positive, and so does a decision for such
 // a source of [WithDomains]. A longer maxAge than the source enforces lets open
 // flows run on stale rules for the difference. Aged returns nil for a nil
-// source.
+// source, also a nil pointer in the interface.
+//
+// Declare no longer an age than the interval of gateway.WithRevalidate, if the
+// gateway has one shorter than a minute. With gateway/core up to 0.3.1 the
+// interval of a Verdict replaces the gateway's, so a longer declared age makes
+// open flows be checked less often.
 func Aged(source Source, maxAge time.Duration) Source {
-	if source == nil {
+	if absent(source) {
 		return nil
 	}
 	return aged{source, maxAge}

@@ -118,6 +118,11 @@ func TestHeadersThatDoNotCompile(t *testing.T) {
 		"api key by name":     set("X-Acme-API-Key", "x"),
 		"password by name":    headers(egress.ObligationResponseHeaders, map[string]any{"X-Password": "x"}),
 		"fixed, removed":      headers(egress.ObligationRequestHeaders, nil, "Host"),
+		"access key by name":  set("X-Access_Key", "x"),
+		"subscription key":    set("Ocp-Apim-Subscription-Key", "x"),
+		"jwt by name":         set("X-JWT", "x"),
+		"bearer by name":      set("X-Bearer", "x"),
+		"passphrase by name":  set("X-Passphrase", "x"),
 		"forwarded":           set("X-Forwarded-For", "x"),
 		"control character":   set("X-A", "a\r\nX-B: 1"),
 		"not a name":          set("X A", "1"),
@@ -248,26 +253,42 @@ func TestTunnelsAndWebSocketsAreRefused(t *testing.T) {
 	}
 }
 
-// The order that refuses a tunnel is named.
+// The order that refuses a tunnel is named to the operator, not to the client.
 func TestTunnelRefusalNamesTheRule(t *testing.T) {
 	t.Parallel()
 	d := decider(t, compile(t,
 		grant(pol("p", allow("tunnel", `action == "network.connect"`, tlsMode(egress.TLSPassthrough)))),
 		guard("company", pol("methods", deny("no-delete", `action == "http.request" && request.method == "DELETE" && destination.host == "other.example.com"`))),
 	), egress.WithTLSMode(gateway.TLSSelective))
-	v := decide(t, d, connectOp(host), true)
+	const told = "a rule for this host has to see the request"
+	explain := func(d *egress.Decider) string {
+		t.Helper()
+		if v := decide(t, d, connectOp(host), true); v.Code != egress.CodeTunnel || v.Reason != told {
+			t.Errorf("the client is told %+v", v)
+		}
+		e, err := d.Explain(t.Context(), connectOp(host))
+		if err != nil || e.Verdict.Reason != told {
+			t.Fatalf("Explain: %+v, %v", e.Verdict, err)
+		}
+		// The evaluations without the request are part of the answer.
+		if !slices.ContainsFunc(e.Evaluations, func(v egress.Evaluation) bool { return v.Action == egress.ActionRequest }) {
+			t.Errorf("no evaluation without the request in %+v", e.Evaluations)
+		}
+		return e.Tunnel
+	}
+	why := explain(d)
 	for _, want := range []string{`rule "no-delete"`, `policy "methods"`, `layer "company"`, "host test first", "left to right"} {
-		if v.Code != egress.CodeTunnel || !strings.Contains(v.Reason, want) {
-			t.Errorf("reason %q lacks %s", v.Reason, want)
+		if !strings.Contains(why, want) {
+			t.Errorf("%q lacks %s", why, want)
 		}
 	}
 	// A rule that applies to the host is named without blaming the order.
 	d = decider(t, compile(t, grant(pol("p",
 		allow("tunnel", `action == "network.connect"`, tlsMode(egress.TLSPassthrough)),
 		allow("key", toAPI, credentialUse("a"))))), egress.WithTLSMode(gateway.TLSSelective))
-	v = decide(t, d, connectOp(host), true)
-	if !strings.Contains(v.Reason, `rule "key" of policy "p" in layer "grants" applies`) || strings.Contains(v.Reason, "left to right") {
-		t.Errorf("reason %q", v.Reason)
+	why = explain(d)
+	if !strings.Contains(why, `rule "key" of policy "p" in layer "grants" applies`) || strings.Contains(why, "left to right") {
+		t.Errorf("why %q", why)
 	}
 }
 
@@ -394,7 +415,8 @@ func TestApprovalAndResponseObligations(t *testing.T) {
 	}
 }
 
-// Transforms and limits are part of what an approval is for.
+// A request header transform is part of what an approval is for; see
+// TestApprovalBindsTheResponse for the response.
 func TestApprovalCoversTransforms(t *testing.T) {
 	t.Parallel()
 	rules := func(value string) *egress.Rules {

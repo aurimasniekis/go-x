@@ -141,11 +141,19 @@ policy is up to the policy's strategy.
 [gateway/core never changes](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#HeaderTransform),
 or sets one whose name contains `token`, `secret`, `password`, `passwd`,
 `apikey`, `credential`, `authorization` or `cookie` (dashes and underscores
-aside). That reads names only: a secret under another name is not recognized.
+aside), or `accesskey`, `subscriptionkey`, `passphrase`, `jwt` or `bearer`.
+That reads names only: a secret under another name is not recognized. It also
+refuses some names that hold no secret, such as `X-Max-Tokens`.
 
-Two refusals happen only in the gateway, with the code `transform_refused`: a
-header named with `gateway.WithCredentialHeaders`, and on an endpoint a response
-transform of `Location`, `Content-Location` or `Refresh`.
+Two transforms are refused with the code `transform_refused`:
+
+- On a service endpoint, a response transform of `Location`,
+  `Content-Location` or `Refresh`. The Decider refuses it before an approval is
+  filed or spent.
+- A header named with `gateway.WithCredentialHeaders`. The Decider does not know
+  these names, so only the gateway refuses it, after the decision: where an
+  approval is needed, the approval is spent and every retry needs a new one. Keep
+  those names out of rules.
 
 ## Response limit
 
@@ -258,8 +266,12 @@ The flow is the client's retry:
 An approval covers the tenant and identity, the parties of `WithParties`, the
 method, scheme, host, port, path, query, the SHA-256 of the body, the
 credential reference, the classifier's name and resource, whether it is a
-WebSocket upgrade, the endpoint's name, and the request headers that the rules
-set and remove. Anything else is a different request. Whether the request may
+WebSocket upgrade, the endpoint's name, the headers of the request and of the
+response that the rules set and remove, and the response limit. Approvers see
+all of these, the body as its hash. A change of any of them needs a new
+approval. `limit.body` is not part of it: the approval is for the exact body, by
+its hash, so a changed limit cannot let another body through; it only decides
+whether that one is sent. Whether the request may
 already have been sent upstream (`Operation.SentUpstream`) is not covered.
 Headers that the client sends are **not** covered: a header such as
 `X-HTTP-Method-Override` can change what an upstream does with an approved

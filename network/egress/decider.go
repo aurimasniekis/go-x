@@ -44,6 +44,11 @@ const (
 	// response body applies to it, which the messages after an upgrade cannot
 	// be held to.
 	CodeWebSocket = "websocket_refused"
+	// CodeTransform: the rules set or remove Location, Content-Location or
+	// Refresh on the response of a service endpoint, which gateway/core does
+	// not carry out. It is the code the gateway uses for a transform it
+	// refuses.
+	CodeTransform = "transform_refused"
 )
 
 // DetailApprovalID is the key of the approval request's ID in
@@ -105,7 +110,8 @@ type Option func(*Decider) error
 
 // New returns a Decider over the rules of policies, made with [Compile], and of
 // emergency, made with [CompileEmergency]. Both are required. It returns an
-// error wrapping [ErrInvalidOption] for a nil source, an [AgedSource] whose
+// error wrapping [ErrInvalidOption] for a nil source, also a nil pointer in the
+// interface, an [AgedSource] whose
 // maximum age is not positive, or a bad option.
 //
 // While either source refuses, is stale or has not loaded, so does the
@@ -116,7 +122,7 @@ func New(policies, emergency Source, opts ...Option) (*Decider, error) {
 		revalidate: defaultRevalidate,
 		flows:      flowMemory{limit: defaultMaxApprovedFlows, tenantLimit: defaultMaxTenantFlows},
 	}
-	if policies == nil || emergency == nil {
+	if absent(policies) || absent(emergency) {
 		return nil, fmt.Errorf("%w: both rule sources are required", ErrInvalidOption)
 	}
 	for _, source := range []Source{policies, emergency} {
@@ -145,6 +151,9 @@ func WithApprovals(a Approvals) Option {
 	}
 }
 
+// absent reports a source that cannot be asked: nil, or nil in the interface.
+func absent(source Source) bool { return source == nil || nilPointer(source) }
+
 // nilPointer reports a nil value that is not a nil interface.
 func nilPointer(v any) bool {
 	switch r := reflect.ValueOf(v); r.Kind() {
@@ -172,7 +181,7 @@ func WithRevalidate(interval time.Duration) Option {
 
 // WithDomains gives identities their own rules and their own freshness, such as
 // one source for each tenant with its own maximum age. An error, or a nil
-// source, refuses. The emergency document stays the one given to [New].
+// source (also a nil pointer in the interface), refuses. The emergency document stays the one given to [New].
 // Default: every identity gets the rules given to New. The function must be
 // safe for concurrent use.
 func WithDomains(source func(gateway.Identity) (Source, error)) Option {
@@ -306,12 +315,17 @@ func WithMaxApprovedFlowsPerTenant(n int) Option {
 //
 // The header transforms and the response limit of the rules are in
 // Verdict.RequestHeaders, ResponseHeaders and MaxResponse. Rules that do not
-// change give the same ones at every decision of a flow.
+// change give the same ones at every decision of a flow. An approval is for
+// them too: a change of any of them needs a new one. Location, Content-Location
+// and Refresh cannot be transformed on a service endpoint ([CodeTransform]),
+// which is refused before an approval is filed or spent. The Decider does not
+// know the names given to gateway.WithCredentialHeaders: the gateway refuses a
+// transform of one after an approval has been spent.
 //
-// An allowing Verdict sets Revalidate so that the flow is decided again no
-// later than when either rule set goes stale, and at least every
-// [WithRevalidate]. While the age of a set is not known (see [Aged]) that is
-// every second.
+// An allowing Verdict sets Revalidate so that the flow is decided again when
+// the first rule set goes stale, or up to a second later since that is the
+// least the gateway waits, and at least every [WithRevalidate]. While the age
+// of a set is not known (see [Aged]) that is every second.
 //
 // Verdict.Revision names both rule sets that were used, as the revision of the
 // rules, "+" and the revision of the emergency document.
@@ -406,7 +420,7 @@ func (d *Decider) rules(id gateway.Identity) (current, error) {
 		if source, err = d.domains(id); err != nil {
 			return current{}, fmt.Errorf("%w: domain: %w", ErrPolicyUnavailable, err)
 		}
-		if source == nil {
+		if absent(source) {
 			return current{}, fmt.Errorf("%w: domain without a source", ErrPolicyUnavailable)
 		}
 	}

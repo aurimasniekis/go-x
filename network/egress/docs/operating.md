@@ -50,13 +50,22 @@ flows: the gateway cuts a flow that gets no turn for its re-decision.
   change that was never passed to `Invalidate`, such as a revoked approval,
   reaches a flow.
 
+## What a re-decision costs
+
+Every re-decision evaluates the rules again. For a flow that spent an approval it
+also reads the approval store once, and a failed read cuts the flow. Whether a
+host may be tunneled is evaluated for each grant policy on its own, so tunnels
+cost more with many grant policies. Measure with your rules and your number of
+open flows.
+
 ## Asking why
 
 [Explain](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#Decider.Explain)
 takes the operation the gateway would pass and answers as `Decide` answers a
 first decision, by the same code, with the trace of every evaluation.
 `Explanation.Rules` lists the rules that matched or failed, with their layer
-and policy. It files and spends no approval and records nothing, so it says
+and policy, and `Explanation.Tunnel` names the rule that stands against a refused
+tunnel. It files and spends no approval and records nothing, so it says
 `approval_required` also where an approval already waits to be used, and it
 does not read the body. It needs no `FlowID`:
 
@@ -114,7 +123,8 @@ event is stored durably on the same machine.
 | what the rules no longer allow | publish the rules, then `Invalidate` |
 
 Without `Invalidate`, a flow ends at its next re-decision, at most the
-gateway's revalidation interval later.
+`Revalidate` of its Verdict later (see [Rules and
+freshness](#rules-and-freshness)).
 
 ## Limits
 
