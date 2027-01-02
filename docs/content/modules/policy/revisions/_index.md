@@ -92,6 +92,31 @@ if c.Done() && len(c.Missing("gateway-1", "gateway-2")) == 0 {
 about the ones that went quiet. `Converged` knows only those that reported. Read
 [distributing versions](distribution.md) before you rely on it.
 
+## Keep a document loaded
+
+`Live` loads the active revision, compiles it, keeps it fresh with
+`policy/live`, tells what acts on it, and then reports it:
+
+```go
+// source is the *Store in the process with the database, a *Client elsewhere.
+doc, err := revisions.NewLive(source, "rules", compile, revisions.WithFollowerID("gateway-1"))
+if err != nil {
+    return err
+}
+go func() {
+    _ = doc.Run(ctx, revisions.Target{
+        Invalidate: gateway.Invalidate, // decide again what was decided before
+        Pending:    gateway.Pending,    // what still runs under an older decision
+    })
+}()
+
+snapshot, err := doc.Value().Get() // refuses what is too old
+```
+
+Leave `WithFollowerID` out with a `*Client`, whose server knows who it is. Use
+`doc.Validate` as the validator of activations. Read
+[following the active version](following.md).
+
 ## Rules to know
 
 - A validator is required for every activation, and sees one document. It
