@@ -88,10 +88,16 @@ refuses. An error refuses too.
 | `MaxBody` | request body limit; 0 is the gateway's (32 MiB), negative allows none |
 | `MaxResponse` | response body limit; **0 is no limit**, negative allows none |
 | `RequestHeaders`, `ResponseHeaders` | headers to set and remove |
-| `Revalidate` | how often the open flow is decided again |
+| `Revalidate` | shortens how long the open flow goes on before it is decided again; never lengthens it (see below) |
 | `AuditRequired` | refuse if the audit record cannot be written |
 | `Code`, `Reason`, `Details` | what a refused client is told |
 | `Revision` | recorded in the audit event |
+
+An open flow is decided again at the shorter of `WithRevalidate` (1 minute by
+default) and `Revalidate`, and never more often than once a second. A
+`Revalidate` of 0 or less leaves the gateway's interval. A longer one is
+ignored, also without `WithRevalidate`: whoever wants intervals above 1 minute
+sets `WithRevalidate`.
 
 A body of unknown length that passes the limit aborts the upstream request; the
 upstream has by then received the first part of it.

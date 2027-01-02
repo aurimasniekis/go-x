@@ -258,8 +258,12 @@ func WithMaxBufferedBody(n int64) Option {
 	return func(g *Gateway) error { return setPositive(&g.maxBuffered, n, "WithMaxBufferedBody") }
 }
 
-// WithRevalidate sets how often open flows are decided again when the Verdict
-// does not say. Default: one minute. The least interval is one second.
+// WithRevalidate sets the longest an open flow goes on before it is decided
+// again. Default: one minute. The least interval is one second.
+//
+// [Verdict.Revalidate] can only shorten it: a Verdict that asks for a longer
+// interval gets this one. That holds for the default too, so an application
+// that wants intervals above one minute must set WithRevalidate.
 func WithRevalidate(d time.Duration) Option {
 	return func(g *Gateway) error {
 		if d < minRevalidate {
