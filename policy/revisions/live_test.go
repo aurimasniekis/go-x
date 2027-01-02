@@ -12,6 +12,7 @@ import (
 	"os"
 	osexec "os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,12 +59,6 @@ func (f *fakeSource) failLoads(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.loadErr = err
-}
-
-func (f *fakeSource) failReports(err error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.reportErr = err
 }
 
 func (f *fakeSource) Loader(name string) func(context.Context, revisions.Head) (revisions.Revision, revisions.Head, error) {
@@ -576,7 +571,9 @@ func TestLiveInvalidateDoesNotReturn(t *testing.T) {
 				f := &fakeSource{seq: 1, content: "a"}
 				l := newLive(t, f)
 				release := make(chan struct{})
-				defer close(release)
+				// Closed after Run has returned, which runLive below waits for:
+				// it does not wait for Invalidate.
+				t.Cleanup(func() { close(release) })
 				var told atomic.Int64
 				runLive(t, l, revisions.Target{
 					Invalidate: func() {
@@ -626,6 +623,7 @@ func TestLivePanicEndsProcess(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
+			//nolint:gosec // the test binary runs itself
 			cmd := osexec.CommandContext(ctx, os.Args[0], "-test.run=^TestLivePanicEndsProcess$")
 			cmd.Env = append(os.Environ(), env+"="+in)
 			out, err := cmd.CombinedOutput()
@@ -663,7 +661,7 @@ func panicIn(t *testing.T, in string) {
 		},
 	}
 	f.onSend = func(r revisions.Follower) {
-		fmt.Printf("reported %d\n", r.Sequence)
+		_, _ = fmt.Fprintf(os.Stdout, "reported %d\n", r.Sequence)
 		if r.Sequence == 1 {
 			f.set(2, "b")
 			l.Value().Kick()
@@ -894,7 +892,7 @@ func TestLiveConcurrent(t *testing.T) {
 		}
 		wg.Go(func() {
 			for i := range 100 {
-				f.set(uint64(i+2), fmt.Sprint(i))
+				f.set(uint64(i+2), strconv.Itoa(i))
 				if _, err := l.Value().GetFresh(t.Context(), 0); err != nil {
 					t.Error(err)
 				}

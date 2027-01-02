@@ -3,6 +3,7 @@ package revisions_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -15,7 +16,8 @@ func compileRules(ctx context.Context, name string, content []byte) (rules, erro
 		return rules{}, err
 	}
 	var r rules
-	return r, json.Unmarshal(content, &r)
+	err := json.Unmarshal(content, &r)
+	return r, err
 }
 
 // Keep a document loaded in the process that has the database, and ask who
@@ -76,7 +78,9 @@ func ExampleNewLive() {
 	}
 	fmt.Println("applied:", doc.Applied().Sequence)
 	cancel()
-	<-done
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		fmt.Println(err)
+	}
 	// Output:
 	// serving: [read]
 	// applied: 1
