@@ -20,6 +20,9 @@ the relay beside the workload.
 
 ```go
 import (
+  "net/url"
+
+  "github.com/aurimasniekis/go-x/auth/token"
   gateway "github.com/aurimasniekis/go-x/gateway/core"
   "github.com/aurimasniekis/go-x/network/relay"
   "github.com/aurimasniekis/go-x/pki/ca"
@@ -37,6 +40,36 @@ type Access struct {
   Policies map[string]bool // the names that exist
   ProxyURL string          // such as "http://proxy.gateway.internal:3128"
 }
+
+// newIdentities is the identity store. Whatever revokes a lease through it,
+// also an administrator's page, cuts what the gateway has open for the lease.
+func (a *Access) newIdentities(enrollments, leases token.Store[identity.Claims]) (*identity.Manager, error) {
+  return identity.New(enrollments, leases, identity.WithOnRevoke(a.cut))
+}
+
+func (a *Access) cut(_ context.Context, r identity.Revocation) {
+  for _, leaseID := range r.LeaseIDs {
+    a.disconnect(r.Tenant, r.WorkloadID, leaseID)
+  }
+}
+
+func (a *Access) disconnect(tenant, workloadID, leaseID string) {
+  // A process that only cleans up after a crash may have no gateway.
+  if a.Gateway != nil {
+    a.Gateway.Disconnect(identityID(tenant, workloadID, leaseID))
+  }
+}
+
+// identityID is the gateway identity of a lease: one for each lease, and
+// readable in audit entries. The escaping keeps "/" and "@" in a name from
+// making two workloads read the same.
+func identityID(tenant, workloadID, leaseID string) string {
+  return url.QueryEscape(tenant) + "/" + url.QueryEscape(workloadID) + "@" + leaseID
+}
+
+// purpose is the attribute that marks the leases Grant makes. Nothing else that
+// writes to the same store may set it.
+const purpose, purposeRelay = "purpose", "relay"
 
 func (a *Access) Grant(ctx context.Context, start workload.Start) (_ workload.Grant, err error) {
   s := start.Spec
@@ -68,6 +101,7 @@ func (a *Access) Grant(ctx context.Context, start workload.Start) (_ workload.Gr
   if attributes == nil {
     attributes = map[string]string{}
   }
+  attributes[purpose] = purposeRelay // after the labels, which cannot set it
   attributes["image"] = s.Image
   attributes["policies"] = strings.Join(s.Policies, ",")
   attributes["generation"] = strconv.FormatInt(start.Generation, 10)
@@ -99,19 +133,17 @@ func (a *Access) Grant(ctx context.Context, start workload.Start) (_ workload.Gr
     Revoke: func(ctx context.Context) error {
       // This lease, not every lease of the ID: a newer start of the
       // same workload keeps its own.
-      return a.revoke(ctx, s.Tenant, lease.ID)
+      return a.revoke(ctx, s.Tenant, s.ID, lease.ID)
     },
   }, nil
 }
 
 // revoke ends one lease.
-func (a *Access) revoke(ctx context.Context, tenant, leaseID string) error {
+func (a *Access) revoke(ctx context.Context, tenant, id, leaseID string) error {
   err := a.Identity.RevokeLease(ctx, tenant, leaseID)
-  // Cuts what is open, also when the store failed. A process that only
-  // cleans up after a crash may have no gateway.
-  if a.Gateway != nil {
-    a.Gateway.Disconnect(leaseID)
-  }
+  // The hook has cut what is open, unless the store could not look the
+  // lease up: cut it all the same.
+  a.disconnect(tenant, id, leaseID)
   // An expired lease that was purged is gone: that is revoked.
   if errors.Is(err, identity.ErrNotFound) {
     return nil
@@ -128,7 +160,7 @@ func (a *Access) RevokeStart(ctx context.Context, tenant, id string, generation 
   }
   for _, lease := range leases {
     if lease.Claims.Attributes["generation"] == strconv.FormatInt(generation, 10) {
-      err = errors.Join(err, a.revoke(ctx, tenant, lease.ID))
+      err = errors.Join(err, a.revoke(ctx, tenant, id, lease.ID))
     }
   }
   return err
@@ -142,16 +174,34 @@ they travel as an attribute of the lease, and the decider reads it from
 
 ## The gateway's side
 
-The relay sends the token of the grant with every stream, so the same lookup
-answers for the relay listener, for transparent connections and for the proxy:
+The relay sends the token of the grant with every stream, so one lookup,
+`identity`, answers for every entry. The gateway identity it returns is what
+`Disconnect` takes, so build it nowhere else. The authorizer would accept every
+lease of the store: one that shares the store with other leases has to refuse
+those that `Grant` did not make, here by their `purpose` attribute.
 
 ```go
 type connKey struct{}
 
+// identity is who holds a token. Every entry asks it.
+func (a *Access) identity(ctx context.Context, token string) (gateway.Identity, error) {
+  lease, err := a.Identity.Authenticate(ctx, token, netip.Addr{})
+  if err != nil {
+    return gateway.Identity{}, err
+  }
+  if lease.Claims.Attributes[purpose] != purposeRelay {
+    return gateway.Identity{}, errors.New("not a lease for a relay")
+  }
+  return gateway.Identity{
+    ID:     identityID(lease.Claims.Tenant, lease.Claims.WorkloadID, lease.ID),
+    Tenant: lease.Claims.Tenant, Attributes: lease.Claims.Attributes, ExpiresAt: lease.ExpiresAt,
+  }, nil
+}
+
 // authorize is the relay listener's answer to "may this stream in at all?".
-// It is asked for every service, also DNS, which nothing else checks.
+// It is asked for every service, also DNS.
 func (a *Access) authorize(ctx context.Context, token string, _ relay.Service, _ netip.AddrPort) error {
-  _, err := a.Identity.Authenticate(ctx, token, netip.Addr{})
+  _, err := a.identity(ctx, token)
   return err
 }
 
@@ -161,14 +211,7 @@ func (a *Access) identify(ctx context.Context, c net.Conn) (gateway.Identity, er
   if !ok {
     return gateway.Identity{}, errors.New("not a relayed connection")
   }
-  lease, err := a.Identity.Authenticate(ctx, stream.Token(), netip.Addr{})
-  if err != nil {
-    return gateway.Identity{}, err
-  }
-  return gateway.Identity{
-    ID: lease.ID, Tenant: lease.Claims.Tenant,
-    Attributes: lease.Claims.Attributes, ExpiresAt: lease.ExpiresAt,
-  }, nil
+  return a.identity(ctx, stream.Token())
 }
 
 // options are what the gateway is built with, for transparent connections and
@@ -258,7 +301,12 @@ func split(tcp net.Listener, proxyPort uint16) (proxy, transparent byPort) {
 ```
 
 Then put it together. `relay.WithAuthorizer` is what refuses a stream of a
-revoked or made-up token before any server sees it:
+revoked or made-up token before any server sees it. `dnsTokens` is for rules
+about names that differ between workloads: a `dns.Query` of
+[network/dns](https://github.com/aurimasniekis/go-x/blob/main/workload/core/../../network/dns) does not lead to a token, so the handler of
+the DNS server asks `access.identity(ctx, names.token(q.Remote))` for each
+query. Give the relay listener one address, not a wildcard, so that no two open
+streams come from the same one.
 
 ```go
 // dnsService is a DNS server, such as the one of network/dns.
@@ -266,8 +314,53 @@ type dnsService interface {
   Serve(ctx context.Context, l net.Listener) error
 }
 
+// dnsTokens remembers the token of each open DNS stream, because a DNS query
+// says only which address it came from.
+type dnsTokens struct {
+  net.Listener          // the DNS service of the relay listener
+  open         sync.Map // netip.AddrPort of the other end to *dnsStream
+}
+
+type dnsStream struct {
+  net.Conn
+  token string
+  from  netip.AddrPort
+  in    *dnsTokens
+}
+
+func (d *dnsTokens) Accept() (net.Conn, error) {
+  c, err := d.Listener.Accept()
+  if err != nil {
+    return nil, err
+  }
+  stream, relayed := c.(interface{ Token() string }) // a *relay.Conn
+  if from, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil && relayed {
+    // Unmapped, as dns.Query.Remote is.
+    s := &dnsStream{c, stream.Token(), netip.AddrPortFrom(from.Addr().Unmap(), from.Port()), d}
+    d.open.Store(s.from, s)
+    return s, nil
+  }
+  return c, nil // not remembered, so its queries have no token
+}
+
+// token is "", which no lease has, for an address that has no stream.
+func (d *dnsTokens) token(from netip.AddrPort) string {
+  if s, ok := d.open.Load(from); ok {
+    if s, ok := s.(*dnsStream); ok {
+      return s.token
+    }
+  }
+  return ""
+}
+
+func (s *dnsStream) Close() error {
+  // Its own entry only: a newer stream may have the address by now.
+  s.in.open.CompareAndDelete(s.from, s)
+  return s.Conn.Close()
+}
+
 func serve(ctx context.Context, access *Access, tcpListener net.Listener, tlsConfig *tls.Config,
-  decider gateway.Decider, dnsServer dnsService, errs chan<- error,
+  decider gateway.Decider, dnsServer dnsService, names *dnsTokens, errs chan<- error,
 ) error {
   relays, err := relay.NewListener(tcpListener, tlsConfig, relay.WithAuthorizer(access.authorize))
   if err != nil {
@@ -282,7 +375,8 @@ func serve(ctx context.Context, access *Access, tcpListener net.Listener, tlsCon
   proxy, transparent := split(relays.Service(relay.TCP), 3128)
   go func() { errs <- proxyServer(g).Serve(proxy) }()
   go func() { errs <- g.ServeTransparent(ctx, transparent, gateway.Transparent{}) }()
-  go func() { errs <- dnsServer.Serve(ctx, relays.Service(relay.DNS)) }()
+  names.Listener = relays.Service(relay.DNS)
+  go func() { errs <- dnsServer.Serve(ctx, names) }()
   go func() { errs <- relays.Serve(ctx) }()
   return nil
 }
@@ -293,12 +387,16 @@ asks a query to learn that the relay was accepted. The
 [transparent access guide](https://github.com/aurimasniekis/go-x/blob/main/workload/core/../../gateway/core/docs/transparent.md) of the
 gateway has the DNS server.
 
+`WithOnRevoke` reports the calls on that `Manager` only: a revocation by another
+process cuts nothing here. A revocation that returned an error has to be
+repeated.
+
 Two things end later than you might expect:
 
 - The authorizer is asked when a stream opens. A stream that is already open is
   not asked again: the gateway cuts its own connections on `Disconnect`, but a
-  DNS stream of a revoked workload lives until it closes or the workload is
-  removed.
+  DNS stream of a revoked workload stays open. A handler that asks for the
+  identity on each query, as above, refuses its queries.
 - The gateway cuts an open connection at the lease expiry that it read when it
   authenticated it, although the lease has been renewed since. A transfer
   that takes longer than the lease lifetime (`identity.WithLeaseTTL`) is cut.
@@ -314,6 +412,12 @@ Two things end later than you might expect:
 - **Revoking by workload ID.** `Revoke(tenant, workloadID)` ends every start of
   that ID, also a newer one that is running. Revoke the lease you made, or the
   ones of that ID and generation.
+- **Revoking past the gateway.** `identity.Revoke`, `RevokeLease` and a page
+  that calls them end the lease and cut no open connection, unless
+  `identity.WithOnRevoke` disconnects each of `Revocation.LeaseIDs`.
+- **Two forms of gateway identity.** `Disconnect` takes the exact string: a
+  connection that another entry named differently is not cut.
+- **Accepting any lease** of a store that holds other kinds too.
 - **Ignoring a policy name.** A name you do not know is not "no restriction".
   Fail with `ErrUnknownPolicy`.
 - **Ignoring `s.Gateway.TLS`.** The Runner cannot make a gateway inspect
@@ -322,9 +426,9 @@ Two things end later than you might expect:
   Runner revokes only what came back with it. Do what can fail before you
   enroll, as above, or return the `Revoke` with the error. A `Grant` that
   panics returns nothing, so it has to clean up itself.
-- **A `Revoke` that only stops new connections.** Cut the open ones too
-  (`Gateway.Disconnect`), also when the store failed. It may be called again
-  after a failure, so it has to be safe to repeat.
+- **A `Revoke` that only stops new connections.** Cut the open ones too, also
+  when the store failed. It may be called again after a failure, so it has to
+  be safe to repeat.
 - **A `Revoke` that fails because there is nothing left.** A store that has
   purged an expired lease answers that it does not know it. That counts as
   revoked; passed on as an error, the Runner would repeat it until `Close`, and
