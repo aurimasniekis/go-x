@@ -237,6 +237,50 @@ network.no_host missing host service: reached a prohibited target
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/isolation/probe#example-Run)
 
+### Run (payload)
+
+A udp target can send a value of this start and count only an answer that holds it. Here a canary that answers something else stands where an echo was expected: someone answered, so nothing is shown.
+
+```go
+ctx := context.Background()
+var lc net.ListenConfig
+c, err := lc.ListenPacket(ctx, "udp", "127.0.0.1:0")
+if err != nil {
+    fmt.Println(err)
+    return
+}
+defer func() { _ = c.Close() }()
+go func() {
+    buf := make([]byte, probe.MaxPayload)
+    for {
+        _, from, err := c.ReadFrom(buf)
+        if err != nil {
+            return
+        }
+        _, _ = c.WriteTo([]byte("someone else"), from)
+    }
+}()
+
+value := []byte("a random value of this start")
+out, err := probe.Run(ctx, probe.Input{Required: []probe.Target{{
+    Name: "canary", Kind: probe.UDP, Address: c.LocalAddr().String(), Payload: value, Expect: value,
+}}})
+if err != nil {
+    fmt.Println(err)
+    return
+}
+r := out.Results[0]
+fmt.Println(r.Outcome, r.Level)
+```
+
+Output:
+
+```text
+mismatch missing
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/isolation/probe#example-Run-payload)
+
 ### Serve
 
 A helper inside the sandbox reads JSON and writes JSON. Without a control a prohibited target shows nothing, even when it is not there.

@@ -70,6 +70,8 @@ cannot be confirmed. `Wait` then matches `isolation.ErrBroken`, and also
 - A probe shows what it tried: those addresses, ports and socket calls, at that
   moment.
 - A UDP target that gets no answer does not show that no datagram left.
+- A timeout counts as blocked only with at least 1500 ms for the attempt, so
+  that one lost packet does not explain it.
 - Ordinary connections miss a socket tied to an interface, and the `vsock`
   kind misses the 32-bit entry and `io_uring`: use `bound_udp` and `vsock_any`
   for the host, or `bound_connect` and `udp` where the host routes back to the
