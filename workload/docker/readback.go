@@ -241,7 +241,7 @@ func (p *Platform) checkSocketRelay(v *violations, s *sandbox, c containerInspec
 // checkPipe checks the pipe of [WithSocketRelay].
 func (p *Platform) checkPipe(v *violations, s *sandbox, c containerInspect) {
 	p.checkContainer(v, s, "pipe", helperUser, c)
-	v.add(len(c.HostConfig.Sysctls) == 0, isolation.NoRouting, "the pipe has kernel settings")
+	v.add(maps.Equal(c.HostConfig.Sysctls, pipeSysctls()), isolation.NoRouting, "the pipe has other kernel settings")
 	v.add(c.HostConfig.Memory == s.limits.pipe, isolation.FailsClosed, "the pipe has another memory limit")
 	v.add(c.Config.StopTimeout != nil && *c.Config.StopTimeout == pipeStopTimeout, isolation.FailsClosed,
 		"the pipe has another stop timeout")

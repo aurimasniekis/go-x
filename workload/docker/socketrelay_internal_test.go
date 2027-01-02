@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"errors"
 	"log/slog"
 	"maps"
 	"net/netip"
@@ -124,6 +125,18 @@ func TestSocketRelay(t *testing.T) {
 			!m[0].VolumeOptions.NoCopy {
 			t.Errorf("the pipe mounts %+v", m)
 		}
+		// Exactly these kernel settings, and the limit on connections.
+		want := map[string]string{
+			"net.ipv4.tcp_rmem": "4096 131072 262144",
+			"net.ipv4.tcp_wmem": "4096 16384 262144",
+		}
+		if !maps.Equal(pipeHost.Sysctls, want) {
+			t.Errorf("settings of the pipe: %v", pipeHost.Sysctls)
+		}
+		content, _ := f.file(pipe, socketDir+"/"+bootstrap.PipeConfigFile)
+		if pc, err := bootstrap.ParsePipeConfig(content); err != nil || pc.MaxConnections != 512 {
+			t.Errorf("pipe configuration: %+v, %v", pc, err)
+		}
 		// The pipe has no token and none of the workload's files.
 		for name, content := range f.volumes[socket.Source].files {
 			if name != bootstrap.PipeConfigFile || strings.Contains(string(content), goodToken) {
@@ -219,6 +232,45 @@ func TestSocketRelayPipeFails(t *testing.T) {
 	}
 }
 
+// An engine that refuses the settings of the pipe is refused, at whichever
+// request it says so, and nothing is left. Another error stays what it is.
+func TestSocketRelayPipeSettingsRefused(t *testing.T) {
+	t.Parallel()
+	const runc = "OCI runtime create failed: open sysctl net.ipv4.tcp_rmem file: permission denied"
+	for name, tt := range map[string]struct {
+		at, message string
+		refused     bool
+	}{
+		"create": {"create", "sysctl net.ipv4.tcp_wmem is not allowed", true},
+		"start":  {"start", runc, true},
+		"other":  {"start", "no space left on device", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFake(t)
+			p := socketPlatform(t, f)
+			f.locked(func() { f.pipeRefused, f.pipeRefusal = tt.at, tt.message })
+			_, err := p.Validate(t.Context(), isolation.Profile{})
+			var refusal *isolation.RefusedError
+			if errors.As(err, &refusal) != tt.refused {
+				t.Fatalf("error = %v", err)
+			}
+			if tt.refused && !strings.Contains(err.Error(), "refuses the TCP buffer settings") {
+				t.Errorf("error = %v", err)
+			}
+			var engine *EngineError
+			if !errors.As(err, &engine) || engine.Message != tt.message {
+				t.Errorf("the engine's answer is lost: %v", err)
+			}
+			_, err = p.Prepare(t.Context(), socketLaunch("a"))
+			if errors.As(err, &refusal) != tt.refused {
+				t.Errorf("Prepare = %v", err)
+			}
+			wantNothingLeft(t, f)
+		})
+	}
+}
+
 // An engine that cannot limit memory gets a pipe without a limit.
 func TestSocketRelayNoMemoryLimit(t *testing.T) {
 	t.Parallel()
@@ -282,6 +334,15 @@ func TestSocketRelayRefusals(t *testing.T) {
 			c.Mounts[0].RW = true
 		}), isolation.ArrivalIdentity},
 		"pipe with a setting": {container("pipe", setting), isolation.NoRouting},
+		"pipe without its settings": {container("pipe", func(c *containerInspect) {
+			c.HostConfig.Sysctls = nil
+		}), isolation.NoRouting},
+		"pipe with larger receive buffers": {container("pipe", func(c *containerInspect) {
+			c.HostConfig.Sysctls["net.ipv4.tcp_rmem"] = "4096 131072 6291456"
+		}), isolation.NoRouting},
+		"pipe with larger send buffers": {container("pipe", func(c *containerInspect) {
+			c.HostConfig.Sysctls["net.ipv4.tcp_wmem"] = "4096 16384 4194304"
+		}), isolation.NoRouting},
 		"relay elsewhere": {container("relay", func(c *containerInspect) {
 			c.HostConfig.NetworkMode = "bridge"
 		}), isolation.ArrivalIdentity},

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -50,13 +51,19 @@ const (
 	socketPath = socketDir + "/gateway.sock"
 	// helperID is the user and the group of helperUser.
 	helperID = 65532
-	// pipeMemory bounds the memory of a pipe. At its default limit of 1088
-	// connections a stalled download costs about 64 KiB of the pipe's buffers,
-	// the send buffer of the Unix socket (net.core.wmem_default, 208 KiB on
-	// Linux) and what waits in its TCP socket (128 KiB while the window has not
-	// grown): about 430 MiB together. Windows that grew take more, up to the
-	// engine host's net.ipv4.tcp_rmem for each, which no limit here can cover.
+	// pipeMemory bounds the memory of a pipe. What one connection that moves
+	// nothing can hold of it, calculated: pipeBuffer to receive from the
+	// gateway and pipeBuffer to send to it, the send buffer of the Unix socket
+	// (net.core.wmem_default of the engine's host, 208 KiB on Linux, and a
+	// little above it), and about 64 KiB of the process: about 800 KiB, so
+	// about 400 MiB for pipeConnections.
 	pipeMemory = 512 << 20
+	// pipeConnections is the most connections that a pipe carries at once; it
+	// closes further ones.
+	pipeConnections = 512
+	// pipeBuffer is the most that the kernel lets a TCP socket of a pipe hold
+	// in each direction, its own overhead included.
+	pipeBuffer = 256 << 10
 	// pipeStopTimeout is the time in seconds that the engine gives a pipe to
 	// stop, above the 5 seconds that the pipe gives its connections.
 	pipeStopTimeout = 10
@@ -108,6 +115,17 @@ func relaySysctls() map[string]string {
 // namespace, listen on low ports without a capability.
 func holderSysctls() map[string]string {
 	return map[string]string{"net.ipv4.ip_unprivileged_port_start": "0"}
+}
+
+// pipeSysctls bound the TCP buffers in the pipe's own network namespace, which
+// would otherwise grow to the maxima of the engine's host. Only the maxima
+// differ from the defaults of Linux: minimum, initial and maximum size.
+func pipeSysctls() map[string]string {
+	most := strconv.Itoa(pipeBuffer)
+	return map[string]string{
+		"net.ipv4.tcp_rmem": "4096 131072 " + most,
+		"net.ipv4.tcp_wmem": "4096 16384 " + most,
+	}
 }
 
 // sandbox is the objects of one workload on the engine.
@@ -191,7 +209,14 @@ func (p *Platform) build(ctx context.Context, pf *preflight, s *sandbox, w plan,
 	case noNetwork:
 		return p.buildNoNetwork(ctx, helper, s, w)
 	case viaSocket:
-		return p.buildSocketRelay(ctx, helper, s, w, token)
+		err := p.buildSocketRelay(ctx, helper, s, w, token)
+		// Only the pipe has these settings.
+		if says(err, "tcp_rmem") || says(err, "tcp_wmem") {
+			return errors.Join(refusedEngine(pf.engine.String(), "the engine refuses the TCP buffer settings of the pipe",
+				"use an engine that sets net.ipv4.tcp_rmem and net.ipv4.tcp_wmem in a container's own network namespace, "+
+					"or leave WithSocketRelay out"), err)
+		}
+		return err
 	case viaRelay: // below
 	}
 	s.network = set.name("net")
@@ -314,7 +339,9 @@ func (p *Platform) configureRelay(ctx context.Context, s *sandbox, ports []uint1
 // configuration of the pipe into it. The pipe refuses any other directory. The
 // engine keeps the owner of an entry of the archive.
 func (p *Platform) configurePipe(ctx context.Context, s *sandbox) error {
-	config, err := bootstrap.PipeConfig{Socket: socketPath, Address: p.gateway.Address.String()}.Marshal()
+	config, err := bootstrap.PipeConfig{
+		Socket: socketPath, Address: p.gateway.Address.String(), MaxConnections: pipeConnections,
+	}.Marshal()
 	if err != nil {
 		return fmt.Errorf("docker: pipe configuration: %w", err)
 	}
@@ -336,6 +363,7 @@ func (p *Platform) startPipe(ctx context.Context, helper string, s *sandbox) err
 	pipe := p.hardened(s.limits)
 	pipe.NetworkMode = p.uplink
 	pipe.ReadonlyRootfs = true
+	pipe.Sysctls = pipeSysctls()
 	if s.limits.pipe > 0 {
 		pipe.Memory = s.limits.pipe
 		if s.limits.swap {
