@@ -19,14 +19,11 @@ tenant, each with its own maximum age.
 
 An allowing Verdict tells the gateway when to decide its flow again
 (`Revalidate`); the gateway uses the shorter of that and
-`gateway.WithRevalidate`. A Decider cannot ask a source for its maximum age, so
-state it with
-[Aged](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#Aged):
+`gateway.WithRevalidate`. A `*live.Value` states its maximum age, so it needs
+nothing more:
 
 ```go
-decider, err := egress.New(
-    egress.Aged(rules, live.DefaultMaxAge),
-    egress.Aged(emergency, 10*time.Second),
+decider, err := egress.New(rules, emergency,
     egress.WithRevalidate(30*time.Second), // the ceiling; one minute by default
 )
 ```
@@ -37,16 +34,24 @@ So an open flow ends when rules pass their maximum age, within the gateway's
 least interval of one second and the time a decision takes. Identity revocation
 and `Invalidate` work as before.
 
-Without it, for a source without `Aged` or without a `Status` method as
-`*live.Value` has one, every open flow is decided again **every second**. That
-is safe and costs a decision per flow per second. Mind that cost with many open
-flows: the gateway cuts a flow that gets no turn for its re-decision.
+The age of a set is known for a source that is an
+[AgedSource](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#AgedSource)
+and has a `Status` method as `*live.Value` has one. For any other source, every
+open flow is decided again **every second**. That is safe and costs a decision
+per flow per second. Mind that cost with many open flows: the gateway cuts a
+flow that gets no turn for its re-decision.
 
-- A longer age than the source enforces lets flows run on stale rules for the
-  difference. Give `WithClock` the clock of the sources.
-- `New` refuses an age that is not positive.
-- A declared age never makes checks rarer than `gateway.WithRevalidate`, whose
-  default is one minute: for a ceiling above that, set both.
+[Aged](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#Aged)
+states the age of a source that has a `Status` method but no `MaxAge`, such as
+your own wrapper around a `*live.Value`. It also gives an `AgedSource` a shorter
+age for re-decisions; the shorter of the two counts. It does not change when the
+source itself starts to refuse.
+
+- A longer age than a source that states none enforces lets flows run on stale
+  rules for the difference. Give `WithClock` the clock of the sources.
+- `New` refuses an age that is not positive, so also a zero `live.Value`.
+- An age never makes checks rarer than `gateway.WithRevalidate`, whose default
+  is one minute: for a ceiling above that, set both.
 - The interval also bounds how soon a change that was never passed to
   `Invalidate`, such as a revoked approval, reaches a flow.
 

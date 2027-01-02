@@ -16,8 +16,8 @@ github.com/aurimasniekis/go-x/network/relay v0.1.0 h1:BrfrsEw+C70mmavi4suEpwxyY2
 github.com/aurimasniekis/go-x/network/relay v0.1.0/go.mod h1:W1mrcq7BUh0kofjXHhY1nr0ugs8m+KmgwITeZNlxe6c=
 github.com/aurimasniekis/go-x/policy/core v0.1.0 h1:YTp+czeaXtmUnbGsDrFZKqzjYOWbW3nCtnAxITgAxRM=
 github.com/aurimasniekis/go-x/policy/core v0.1.0/go.mod h1:C/4Gslo3Hm7fr14ExhHjq8r/bV6Y55qzD6fKP9dgT9g=
-github.com/aurimasniekis/go-x/policy/live v0.1.0 h1:lDotM6TLPdvXDRFLMHN4EXJDJ4OOeB8pEWeCAT/c/g0=
-github.com/aurimasniekis/go-x/policy/live v0.1.0/go.mod h1:Hm9fF31zH25s76FmNKYzCYqfCCK8Kd5ZxXKYoNkS20o=
+github.com/aurimasniekis/go-x/policy/live v0.2.0 h1:/xy5RNmF6QpLfzEn3gSUSXyg951J4BUnuE8lJ29Kcy8=
+github.com/aurimasniekis/go-x/policy/live v0.2.0/go.mod h1:Hm9fF31zH25s76FmNKYzCYqfCCK8Kd5ZxXKYoNkS20o=
 github.com/aurimasniekis/go-x/pubsub v0.1.0 h1:CGjDJB4ayyCAoWLULAW+E203Vt6WuvRiY5gxr2JOhvs=
 github.com/aurimasniekis/go-x/pubsub v0.1.0/go.mod h1:7F4qO0Uahdb+/mpKeajH+YCAX5nykvlW7LddjpyrXsQ=
 github.com/aurimasniekis/go-x/redact v0.1.2 h1:RnD/zMG/UAydZsklKtpmPMtygoQGC4uwlxteYc8WuPc=
