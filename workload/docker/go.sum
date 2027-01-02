@@ -1,0 +1,12 @@
+github.com/aurimasniekis/go-x/backoff v0.2.0 h1:yXrxMitNe1Lm8tPmDYpLQiqJZIkCzcKJcxRGCDSGQNY=
+github.com/aurimasniekis/go-x/backoff v0.2.0/go.mod h1:pN8cPaAjmcUgV96HxFhB/tXgDGfi00NQ2KQbvHKs18c=
+github.com/aurimasniekis/go-x/clock v0.1.1 h1:HVF7jt4fr1pIG0m5IPcZpwvBShqr/v56zviOgPkmui4=
+github.com/aurimasniekis/go-x/clock v0.1.1/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
+github.com/aurimasniekis/go-x/network/relay v0.1.0 h1:BrfrsEw+C70mmavi4suEpwxyY2dDD2hSuwAVsOoMESI=
+github.com/aurimasniekis/go-x/network/relay v0.1.0/go.mod h1:W1mrcq7BUh0kofjXHhY1nr0ugs8m+KmgwITeZNlxe6c=
+github.com/aurimasniekis/go-x/pki/trust v0.1.0 h1:Garwq4jEMyCAvFJYLpRvsmYXOIH37ALj5LsEMBpJiMM=
+github.com/aurimasniekis/go-x/pki/trust v0.1.0/go.mod h1:JXrdpmXBNFY7Vb6Cf7W7hJWbVxG31aNf1Cha05YB/4c=
+github.com/aurimasniekis/go-x/workload/bootstrap v0.3.0 h1:MJbNFCtqw52oara1E+SuZSf4QcmufEXIBKaz4K1MJtQ=
+github.com/aurimasniekis/go-x/workload/bootstrap v0.3.0/go.mod h1:sKXwP/FPXv1EzpP6ib59QL9YBx5tZgfCBFnKXwZHRuQ=
+github.com/aurimasniekis/go-x/workload/isolation v0.3.0 h1:pkri1jnLhz0OwiFRCx8e+Okr+IkVnKzYIMNGlQdEI8I=
+github.com/aurimasniekis/go-x/workload/isolation v0.3.0/go.mod h1:jWxeZP75IKmzSbJid4JUitMni5+nZ05H51cubiCoLpg=

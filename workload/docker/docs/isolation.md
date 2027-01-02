@@ -1,0 +1,147 @@
+---
+title: What is checked on a Docker Engine
+weight: 20
+summary: "The order of a start, the evidence for each guarantee, what is refused, how changes are found, and the limits."
+---
+
+## The order of a start
+
+1. The preflight, cached for ten minutes per engine
+   ([`WithPreflightTTL`](../options.go)): the platform creates a network, relay,
+   holder and probe as for a workload, and listeners outside, on the host side
+   of a network and on a neighbouring network. An ordinary container has to
+   reach each listener, and the probe in the holder's namespace must not. The
+   probe also sends from sockets that are tied to an interface (`bound_udp`),
+   which need no route: to the engine's host, to the listeners on other
+   networks and to a metadata address. It tries every way to a vsock socket
+   (`vsock_any`), and the control for that runs without a seccomp filter and
+   without a network. `Validate` runs the preflight afresh and returns the
+   report. A kept preflight is dropped before its time when a workload breaks,
+   when the engine's event stream ends, and when the engine is another one,
+   says something else of itself or has made its default network anew.
+2. `Prepare` creates the network, volumes, relay, holder and the workload's
+   container, which is not started.
+3. A probe in the holder's namespace has to reach the relay and get an answer
+   from the gateway through it.
+4. The platform starts watching the engine's events and reads every object
+   back.
+5. `Start` reads back and probes again, starts the workload and looks at its
+   networks once more.
+
+## Guarantees and evidence
+
+A version is never evidence. Each guarantee needs configuration that was read
+back, a probe, or both; `Instance.Report` lists them. A refused connection by
+itself proves nothing: it counts when an ordinary container reached the same
+target. Every attempt is given five seconds.
+
+Two guarantees are never enforced by configuration alone, and
+`Finding.Probes` names what showed them:
+
+- `host.no_vsock` needs the `vsock_any` probe and a control that made the
+  socket. On a kernel where not even an unfiltered container can, the finding
+  is unknown, which refuses.
+- `network.no_host` is never enforced. A host that answers a bound socket makes
+  it missing; silence leaves it partial, since broadcast and multicast are not
+  tried and the platform does not read the host's `rp_filter`. The
+  [README](../README.md) says what to set.
+
+A bound socket to a neighbor or to the outside that could not be tried leaves
+its guarantee partial. A route to a link-local IPv6 address in the workload's
+namespace, which an interface with IPv6 has, makes `network.no_direct_ipv6`
+missing.
+
+The bound sockets to the host are tried by the preflight only, so a change of
+the host's settings is seen when the preflight is next made
+([`WithPreflightTTL`](../options.go)).
+
+A waiver in `isolation.Profile` covers what could not be shown. What an attempt
+reached, in the preflight or in the probe of `Prepare` or `Start`, refuses the
+workload also with its guarantee waived, and comes first in the finding and in
+the refusal. [`WithAcceptReached`](../options.go) accepts it, together with the
+waiver, for `network.no_host`, `network.no_metadata` and `host.no_vsock`; the
+finding stays missing and a warning is logged. A waiver never changes what is
+created, and it does not make the platform accept an object
+that differs from what it asked for.
+
+## What is refused
+
+- An engine older than 28.0.0 ([`WithMinimumVersion`](../options.go)), one
+  without seccomp, or a runtime other than `runc`.
+- A network that is not internal and in isolated gateway mode, has IPv6, has an
+  address of the host, another option or another container.
+- Host networking or another namespace; a privileged container or an added
+  capability or group; another user, seccomp profile or security option; the
+  host's process, IPC, UTS, user or cgroup namespace; devices; `tmpfs`.
+- Fewer masked or read-only paths than Docker's defaults.
+- A mount that was not asked for, of the host (such as the engine's socket) or
+  of the relay's volume; published ports; extra hosts or links; a restart
+  policy; other limits or another log driver.
+- A setting of a container that the platform does not know.
+- A second network on the holder; an uplink that is not a bridge network.
+- A relay that forwards packets, or is on other networks than its two.
+- A gateway that cannot be reached or does not accept the token.
+
+## Which objects are the platform's
+
+Every object carries labels with the prefix: the owner, the workload's ID and
+generation, and a random value of the `Prepare` that made it. Labels that an
+image brings are overwritten. An object counts as the platform's only when all
+of them are there and its name matches them. `Close` and a `Prepare` that
+fails remove the objects with their own random value only, so they do not take
+away those of another `Prepare` of the same generation. `Sweep` leaves what
+its function wants, and what is being prepared or validated.
+
+## After the start
+
+The platform watches the engine's events and reads the objects back every ten
+seconds ([`WithCheckInterval`](../options.go)). It closes `Broken` and stops
+the workload when a network is attached, the holder or relay ends or is
+changed, or the engine stops answering. A change that the engine reports no
+event for is found at the next read-back, so it can be in effect that long.
+
+The platform goes on trying to stop a broken workload until it succeeds or
+`Close` does. After three failed attempts `Wait` returns
+`isolation.ErrStopUnconfirmed`. A process that has died stops nothing: call
+`Sweep` when it is back.
+
+A relay that ends because its interface was replaced is started again.
+
+## What the tests show
+
+The integration suite runs the conformance suite of `workload/isolation` on an
+engine, and has a workload try: TCP and UDP to a server on another network
+(IPv4, and IPv6 where the engine has it), to it as a resolver, to every address
+of the host, to a metadata address and to another workload; raw and packet sockets, vsock (also from a
+32-bit program and through the 32-bit system calls), `io_uring`, a new network namespace and a new interface. A process with the
+engine's default capabilities in the workload's namespace sends hand-made
+frames, which arrive neither outside nor at the host. Two hundred workloads
+connect out as their first instruction, and nothing arrives outside. `curl` and `git`, with no proxy settings, reach an
+allowed upstream and not a forbidden one.
+
+With a rootful engine the suite also starts an engine of its own, in a
+container, whose containers have no AppArmor profile, with `rp_filter` 0. There it kills the daemon
+under a running workload, with and without live-restore, puts a server at a
+metadata address of the engine's host, and finds
+`network.no_host` missing there, and a datagram from a bound socket arrives, that the workload is
+refused there with the guarantee only waived, and that it runs with
+`WithAcceptReached`. A
+metadata address that the host holds is refused as `network.no_metadata`.
+
+## Limits
+
+- `network.no_host` is at most partial, see above. An IPv6 link-local address
+  of the host is not tried: a workload has no IPv6 on its interface, which a
+  probe of its routes shows.
+- A metadata address is tried with a bound socket without a control: it shows
+  a violation when the host holds the address, and nothing otherwise.
+- The kernel is shared with the host. A kernel or runtime vulnerability is
+  outside what this checks.
+- The gateway decides what is reachable. The relay vouches for the address of a
+  connection, which the workload chooses.
+- The relay's token file is replaced in place. A stream that opens during the
+  replacement can be refused.
+- Code that you pass (`GatewayToken`, `Injection.Open`, the binary provider) is
+  waited for no longer than the call's context, and goes on running if it does
+  not return.
+- CPU and disk are not limited.
