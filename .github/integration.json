@@ -70,6 +70,43 @@
           "SMOKE_IMAGE": "registry.k8s.io/e2e-test-images/agnhost:2.60@sha256:91dd208a8c24aab8f6da6cd1e80128a0f82737fbf6746cdacc27d128962857dc"
         }
       }
+    },
+    {
+      "module": "workload/kubernetes",
+      "suite": "kind",
+      "run": "^TestIntegrationKind",
+      "min_engine": "28.0",
+      "require": [
+        "TestIntegrationKindFelixSettings",
+        "TestIntegrationKindReach",
+        "TestIntegrationKindGateway",
+        "TestIntegrationKindGateway/without_an_ingress_policy",
+        "TestIntegrationKindOpenConnections",
+        "TestIntegrationKindWidening",
+        "TestIntegrationKindLatePolicy",
+        "TestIntegrationKindLatePolicy/never_in_force",
+        "TestIntegrationKindLatePolicy/in_force_late",
+        "TestIntegrationKindEvicted",
+        "TestIntegrationKindLost",
+        "TestIntegrationKindPorts",
+        "TestIntegrationKindHostControl",
+        "TestIntegrationKindPropagation",
+        "TestIntegrationKindConformance",
+        "TestIntegrationKindConformance/preflight",
+        "TestIntegrationKindConformance/waivers",
+        "TestIntegrationKindConformance/failed-steps",
+        "TestIntegrationKindConformance/close",
+        "TestIntegrationKindConformance/start-refuses",
+        "TestIntegrationKindConformance/broken",
+        "TestIntegrationKindConformance/generations",
+        "TestIntegrationKindConformance/sweep",
+        "TestIntegrationKindConformance/target",
+        "TestIntegrationKindConformance/gateway-token"
+      ],
+      "cluster": {
+        "dataplanes": ["iptables", "nftables", "ebpf"],
+        "timeout": "18m"
+      }
     }
   ]
 }

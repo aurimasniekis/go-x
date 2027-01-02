@@ -30,4 +30,5 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/wor
 
 ## Guides and examples
 
+- [Access rights](rbac.md)
 - [Examples](examples.md): every runnable example, with its output
