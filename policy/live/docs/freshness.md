@@ -63,7 +63,7 @@ as this age. Upgrading this module can therefore make such a consumer check
 less often than before.
 
 [network/egress](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#AgedSource)
-0.3.0 does this: a `*live.Value` is an `AgedSource` without `egress.Aged`, and
+does this since 0.3.0: a `*live.Value` is an `AgedSource` without `egress.Aged`, and
 an open flow that was decided again every second may now be decided again only
 when its rules would go stale, at most a minute later by default.
 
