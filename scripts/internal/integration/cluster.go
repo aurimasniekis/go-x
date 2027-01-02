@@ -466,12 +466,13 @@ func (c *cluster) start(ctx context.Context) ([]string, error) {
 		[]string{"-n", "kube-system", "rollout", "status", "daemonset/calico-node", "--timeout=400s"},
 		[]string{"wait", "--for=condition=Ready", "nodes", "--all", "--timeout=200s"},
 	)
-	if c.dataplane == EBPF {
-		// With eBPF and Drop, a Pod on the control plane node does not reach
-		// the API server on that node, and those that need it never get ready.
-		for _, name := range []string{"coredns", "calico-kube-controllers"} {
-			steps = append(steps, []string{"-n", "kube-system", "patch", "deployment", name, "--type=merge", "-p", onWorkers})
-		}
+	// With defaultEndpointToHostAction Drop, a Pod on the control plane node
+	// does not reach the API server of that node, whatever the dataplane, and
+	// these two never get ready there. The workers are ready by now, so they
+	// move there before their rollouts are waited for. The rolling update keeps
+	// an old Pod until its new one is ready, so the old one serves meanwhile.
+	for _, name := range []string{"coredns", "calico-kube-controllers"} {
+		steps = append(steps, []string{"-n", "kube-system", "patch", "deployment", name, "--type=merge", "-p", onWorkers})
 	}
 	steps = append(steps,
 		[]string{"-n", "kube-system", "rollout", "status", "deployment/calico-kube-controllers", "--timeout=200s"},

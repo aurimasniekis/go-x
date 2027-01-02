@@ -132,7 +132,7 @@ Add a suite like this:
 
 A suite with a `cluster` runs against a throwaway [kind](https://kind.sigs.k8s.io)
 cluster with Calico: one control plane and two workers, dual-stack, with
-Felix's `defaultEndpointToHostAction` set to `Drop`. With the eBPF data plane,
+Felix's `defaultEndpointToHostAction` set to `Drop`. For every data plane,
 `coredns` and `calico-kube-controllers` are kept on the workers: a Pod on the
 control-plane node cannot reach the API server on that node then.
 
