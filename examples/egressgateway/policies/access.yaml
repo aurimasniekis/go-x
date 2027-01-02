@@ -13,7 +13,9 @@ id: access
 rules:
   - id: names
     description: Names the DNS server answers for. Resolving grants nothing.
-    when: action == "dns.resolve" && destination.host in ["api.example.com", "events.example.com", "pinned.example.com"]
+    when: >-
+      action == "dns.resolve" && destination.host in ["api.example.com", "events.example.com",
+      "pinned.example.com", "git.example.com", "forbidden.example.com"]
     result: {effect: allow}
   - id: read
     description: Reads of the API, with a credential the workload never sees.
@@ -49,3 +51,11 @@ rules:
     description: A service endpoint, for a client that takes a base URL and no proxy.
     when: action == "http.request" && endpoint == "status" && request.method == "GET"
     result: {effect: allow}
+  - id: repository
+    description: Reads of one git repository, for a clone.
+    when: action == "http.request" && destination.host == "git.example.com" && request.scheme == "https" && request.method == "GET"
+    result: {effect: allow}
+  - id: forbidden
+    description: A name that resolves, so that the client hears why it is refused.
+    when: destination.host == "forbidden.example.com" && action != "dns.resolve"
+    result: {effect: deny, reason: forbidden.example.com is not on the allow list}

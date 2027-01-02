@@ -129,14 +129,20 @@ func (n *Node) allowedName(ctx context.Context, q dns.Query) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	r, err := n.decider.Resolve(ctx, id, q.Name)
+	return n.resolves(ctx, id, q.Name)
+}
+
+// resolves says whether the name exists for the identity, and records it if
+// the rules want that.
+func (n *Node) resolves(ctx context.Context, id gateway.Identity, name string) (bool, error) {
+	r, err := n.decider.Resolve(ctx, id, name)
 	if err != nil {
 		return false, err
 	}
 	if r.Allow && r.AuditRequired {
 		err := n.audit.recorder.Record(context.WithoutCancel(ctx), audit.Event{
 			Action: "dns.resolve", Actor: audit.Actor{Kind: audit.KindService, ID: id.ID},
-			Target: audit.Target{Kind: "name", ID: q.Name},
+			Target: audit.Target{Kind: "name", ID: name},
 		})
 		if err != nil {
 			return false, err

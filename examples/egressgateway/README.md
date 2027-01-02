@@ -4,9 +4,10 @@ A gateway for programs that should reach some services and not others, put
 together from go-x modules: policies with revisions, approvals, credentials the
 workload never sees, an explicit proxy and transparent access, a certificate
 authority per tenant, workload identities, an audit log, and a second gateway
-that follows the first.
+that follows the first. With `-docker` it also runs an ordinary container that
+has no other way out (scene 9 below).
 
-Everything runs on this machine: the upstream services are fakes, the names are
+Everything runs on this machine (`-docker` pulls one image): the upstream services are fakes, the names are
 `*.example.com` and the API's secret is made up at every start.
 
 ## Run it
@@ -200,10 +201,63 @@ logs how many events are left and deletes the buffer with the rest of the
 state. A second interrupt ends the program at once; the state directory in the
 system's temporary directory then stays.
 
+## Scene 9: a container with no other way out (`-docker`)
+
+```sh
+cd examples/egressgateway
+go run . -docker          # DOCKER_HOST selects the engine: a unix:// socket
+```
+
+An ordinary image with curl and git, pinned by digest, is started through
+`workload/core` on `workload/docker`. Nothing is installed in it and it gets no
+proxy setting. It runs [container.sh](container.sh), and the page shows its
+output, its identity (`acme/container@…`, the actor in the *Audit* table) and
+the preflight report, which is also logged:
+
+1. A request and a `git clone` are allowed and inspected. It trusts the
+   tenant's root through variables such as `CURL_CA_BUNDLE`.
+2. A forbidden host is refused with the reason. (A name that no DNS rule lists
+   does not resolve at all, and the client hears no reason.)
+3. A connection to an address, a datagram to a DNS server of its own and DNS
+   over HTTPS get nowhere.
+4. A write waits: approve it on the page within a few minutes.
+5. An event stream stays open: *Revoke container* cuts it. *Close container*
+   removes the container and everything around it.
+
+It needs Docker Engine 28 or newer on Linux, and the Go toolchain: the helper
+binary that runs beside the container is built at start. The first run pulls
+the image. Without a usable engine, or when a guarantee cannot be shown, the
+program ends and says why; it never starts a weaker container. Ending it
+removes what it made on the engine, the helper image included; the pulled image
+stays. What a killed program left is removed at the next start with the same
+`-out`.
+
+Limits:
+
+- **`network.no_host` is waived**, as Docker cannot show it. Check on the
+  engine's host that `net.ipv4.conf.all.rp_filter` is 1 or 2, or that nothing
+  there listens on UDP on all addresses.
+- The relay beside the container connects to a listener on an address of this
+  machine that is not loopback (`-docker-gateway` sets it), with a rootless
+  engine that of a network interface. Others on that network can connect to it;
+  without a lease token every stream is refused.
+- No memory limit is set, and a rootless engine without cgroups cannot limit
+  processes either.
+- A program that reads only the image's CA file, and no variable, cannot
+  connect.
+- The fake services are on a high port, so the example adds it to the ports the
+  relay accepts (`extraPort` in `container.go`). Services on 443 need none of
+  this.
+- Identities are in memory, so a killed program's grants end with it. With a
+  database, revoke them before `Sweep`, as the guide of `workload/core` shows.
+- Tried with a rootless Engine 29.7.2 on Linux, amd64. macOS has not run.
+
 ## What to copy
 
 | File | What it shows |
 | ---- | ------------- |
+| `access.go` | `workload.Access` over the identity store, the CA and the gateway |
+| `container.go` | the relay side of the gateway, the runner, the one waiver, sweep and shutdown |
 | `node.go` | the wiring and its order, shutdown, the gateway's network policy |
 | `rules.go` | revisions into live values, `Invalidate` before a revision counts as applied, publishing, `Decider.Explain` |
 | `endpoints.go` | a service endpoint for a client that takes a base URL |
@@ -242,9 +296,9 @@ differently:
   `authwebapp` example), take the actor from the session, authorize each
   action, and keep the page where workloads cannot reach it. Decide in
   particular who may publish the emergency document and who may lift it.
-- **Workloads.** Nothing isolates them here: a local process can skip the
-  gateway, read another workload's file or call the page. Isolate each one so
-  the gateway is its only route, hand it its enrollment token, and let it
+- **Workloads.** Without `-docker` nothing isolates them: a local process can
+  skip the gateway, read another workload's file or call the page. Isolate each
+  one (scene 9) so the gateway is its only route, hand it its enrollment token, and let it
   enroll and renew itself.
 - **Transparent identity.** A workload is told apart by the listener it
   reaches, which is as good as the network that keeps others from it.
@@ -291,6 +345,9 @@ differently:
 | The endpoint needs a lease token, which does not go upstream; its service is refused through the proxy | `TestServiceEndpoint` |
 | A workload cannot reach the page through the gateway | `TestWorkloadCannotReachThePage`, `TestWorkloadCannotReachThePageByName` |
 | Only *Lift* ends an emergency | `TestOnlyLiftLiftsTheEmergency` |
+| A container gets a lease bound to tenant, ID and generation; revoking cuts its open streams; unknown policies are refused | `TestAccess` |
+| A refused platform or a missing engine starts nothing | `TestRefusedContainerIsNotStarted`, `TestNoUsableEngine` |
+| On a real engine: scene 9, and nothing is left after closing or after a crash (`go test -tags integration -run '^TestIntegration' .`) | `TestIntegrationContainer`, `TestIntegrationLeftovers` |
 | A change that cannot be recorded does not happen, and events wait out an absent audit store | `TestNothingChangesUnrecorded`, `TestAuditStoreOffAndOnLosesNothing` |
 
 ## Tests

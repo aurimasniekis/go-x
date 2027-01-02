@@ -13,6 +13,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/auth/token"
 	"github.com/aurimasniekis/go-x/gateway/core"
+	"github.com/aurimasniekis/go-x/network/relay"
 	"github.com/aurimasniekis/go-x/workload/identity"
 )
 
@@ -123,6 +124,10 @@ func (n *Node) authenticateProxy(ctx context.Context, r *http.Request) (gateway.
 // as good as the network that keeps others from the listener; on one machine,
 // nothing does. network/relay carries a token with each connection instead.
 func (n *Node) authenticateConn(ctx context.Context, c net.Conn) (gateway.Identity, error) {
+	// A relayed connection says who it is with its token; see access.go.
+	if _, relayed := c.(*relay.Conn); relayed && n.access != nil {
+		return n.access.identify(ctx, c)
+	}
 	return n.identityAt(ctx, c.LocalAddr())
 }
 

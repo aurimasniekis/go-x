@@ -5,7 +5,8 @@
 // -follow serves the same policies.
 //
 // Run it with `go run .` inside examples/egressgateway and open
-// http://127.0.0.1:8080. See README.md.
+// http://127.0.0.1:8080. With -docker it also starts an ordinary container
+// that has no way out but this gateway. See README.md.
 package main
 
 import (
@@ -34,6 +35,8 @@ func realMain(args []string) int {
 	flags.StringVar(&cfg.ProxyAddr, "proxy", "127.0.0.1:3128", "loopback address of the explicit proxy")
 	flags.StringVar(&cfg.Out, "out", "egressgateway-run", "directory for the workloads' files")
 	flags.StringVar(&cfg.Follow, "follow", "", "page URL of the gateway whose policies to serve")
+	flags.BoolVar(&cfg.Docker, "docker", false, "start an ordinary container behind the gateway, on the engine of DOCKER_HOST")
+	flags.StringVar(&cfg.DockerGateway, "docker-gateway", "", "IPv4 address of this machine that containers reach (default: found out from the engine)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -56,6 +59,13 @@ func realMain(args []string) int {
 func run(ctx context.Context, cfg Config) error {
 	if cfg.Follow != "" && cfg.FollowerToken.Reveal() == "" {
 		return fmt.Errorf("%w: -follow needs %s", errConfig, tokenVariable)
+	}
+	if cfg.Docker && cfg.Follow != "" {
+		// A follower has no approvals to show.
+		return fmt.Errorf("%w: -docker does not go with -follow", errConfig)
+	}
+	if !cfg.Docker && cfg.DockerGateway != "" {
+		return fmt.Errorf("%w: -docker-gateway needs -docker", errConfig)
 	}
 	n, err := Start(ctx, cfg)
 	if err != nil {
