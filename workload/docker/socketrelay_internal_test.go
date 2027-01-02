@@ -111,16 +111,17 @@ func TestSocketRelay(t *testing.T) {
 			t.Errorf("relay: %+v", config)
 		}
 		socket := relay.spec.HostConfig.Mounts[1]
-		if socket.Target != "/run/pipe" || !socket.ReadOnly {
+		if socket.Target != "/run/pipe" || !socket.ReadOnly || !socket.VolumeOptions.NoCopy {
 			t.Errorf("the relay mounts %+v", socket)
 		}
 		pipeHost := pipe.spec.HostConfig
-		if pipeHost.NetworkMode != "bridge" || !pipeHost.ReadonlyRootfs || pipeHost.Memory != 256<<20 ||
-			pipeHost.MemorySwap != 256<<20 || pipe.spec.StopTimeout == nil || *pipe.spec.StopTimeout <= 5 ||
+		if pipeHost.NetworkMode != "bridge" || !pipeHost.ReadonlyRootfs || pipeHost.Memory != 512<<20 ||
+			pipeHost.MemorySwap != 512<<20 || pipe.spec.StopTimeout == nil || *pipe.spec.StopTimeout <= 5 ||
 			pipe.spec.User != helperUser || len(pipe.spec.Env) != 0 {
 			t.Errorf("pipe: %+v %s", pipe.spec, fmtConfig(pipeHost))
 		}
-		if m := pipeHost.Mounts; len(m) != 1 || m[0].Source != socket.Source || m[0].Target != "/run/pipe" || m[0].ReadOnly {
+		if m := pipeHost.Mounts; len(m) != 1 || m[0].Source != socket.Source || m[0].Target != "/run/pipe" || m[0].ReadOnly ||
+			!m[0].VolumeOptions.NoCopy {
 			t.Errorf("the pipe mounts %+v", m)
 		}
 		// The pipe has no token and none of the workload's files.
@@ -271,6 +272,16 @@ func TestSocketRelayRefusals(t *testing.T) {
 		}), isolation.FixedNetwork},
 		"workload with a setting": {container("workload", setting), isolation.NoRouting},
 		"relay with a setting":    {container("relay", setting), isolation.NoRouting},
+		"relay with a memory limit": {container("relay", func(c *containerInspect) {
+			c.HostConfig.Memory = 1 << 20
+		}), isolation.FailsClosed},
+		"relay with a network": {container("relay", func(c *containerInspect) {
+			c.NetworkSettings.Networks["other"] = c.NetworkSettings.Networks["other"]
+		}), isolation.ArrivalIdentity},
+		"relay with a writable configuration": {container("relay", func(c *containerInspect) {
+			c.Mounts[0].RW = true
+		}), isolation.ArrivalIdentity},
+		"pipe with a setting": {container("pipe", setting), isolation.NoRouting},
 		"relay elsewhere": {container("relay", func(c *containerInspect) {
 			c.HostConfig.NetworkMode = "bridge"
 		}), isolation.ArrivalIdentity},
@@ -357,6 +368,12 @@ func TestSocketRelayBreaks(t *testing.T) {
 			delete(pipe.networks, "bridge")
 			f.emit("network", "disconnect", "bridge-id", map[string]string{"container": pipe.id})
 		},
+		"a network of the relay": func(f *fakeEngine) {
+			f.emit("network", "connect", "other-id", map[string]string{"container": of(f, "relay").id})
+		},
+		"a network of the workload": func(f *fakeEngine) {
+			f.emit("network", "connect", "other-id", map[string]string{"container": of(f, "workload").id})
+		},
 		"a network attached to the holder": func(f *fakeEngine) { f.attach(of(f, "holder")) },
 		"a network attached and detached": func(f *fakeEngine) {
 			f.attach(of(f, "holder"))
@@ -391,5 +408,60 @@ func TestSocketRelayBreaks(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// A volume that the image declares where the socket is mounted must not turn
+// out to be the socket's.
+func TestSocketRelayVolumeOfImage(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.changeImage(workImage, func(img *imageInspect) {
+		img.Config.Volumes = map[string]struct{}{socketDir: {}}
+	})
+	p := socketPlatform(t, f)
+	// The control: a volume of the engine's own at that path is accepted.
+	prepare(t, p, socketLaunch("a"))
+	f.locked(func() {
+		f.tamper = func(role string, o any) {
+			c, ok := o.(*containerInspect)
+			if !ok || role != "workload" {
+				return
+			}
+			for i := range c.Mounts {
+				if c.Mounts[i].Destination == socketDir {
+					c.Mounts[i].Name = strings.TrimSuffix(strings.TrimPrefix(c.Name, "/"), "-workload") + "-sock"
+				}
+			}
+		}
+	})
+	_, err := p.Prepare(t.Context(), socketLaunch("b"))
+	wantRefused(t, err, isolation.NoHost)
+}
+
+// The host is tried at its address on the preflight's own network, so an uplink
+// without a gateway address takes nothing away.
+func TestSocketRelayUplinkWithoutGateway(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.locked(func() { f.networks["bridge"].spec.IPAM.Config[0].Gateway = "" })
+	in := prepare(t, socketPlatform(t, f), socketLaunch("a"))
+	for _, finding := range in.Report().Findings {
+		if finding.Guarantee == isolation.NoHost && slices.Contains(finding.Probes, "bound_udp") {
+			return
+		}
+	}
+	t.Error("the host was not tried")
+}
+
+// Without the option nothing is said about a pipe.
+func TestNoPipeWarningByDefault(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.locked(func() { f.info.MemoryLimit, f.info.SwapLimit = false, false })
+	var logs syncBuffer
+	prepare(t, f.platform(t, WithLogger(slog.New(slog.NewTextHandler(&logs, nil)))), testLaunch("a"))
+	if strings.Contains(logs.String(), "memory of a pipe") {
+		t.Error(logs.String())
 	}
 }

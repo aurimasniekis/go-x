@@ -50,10 +50,13 @@ const (
 	socketPath = socketDir + "/gateway.sock"
 	// helperID is the user and the group of helperUser.
 	helperID = 65532
-	// pipeMemory bounds the memory of a pipe: about 68 MiB of buffers at its
-	// default limit of connections, and room for what the kernel holds for
-	// their sockets.
-	pipeMemory = 256 << 20
+	// pipeMemory bounds the memory of a pipe. At its default limit of 1088
+	// connections a stalled download costs about 64 KiB of the pipe's buffers,
+	// the send buffer of the Unix socket (net.core.wmem_default, 208 KiB on
+	// Linux) and what waits in its TCP socket (128 KiB while the window has not
+	// grown): about 430 MiB together. Windows that grew take more, up to the
+	// engine host's net.ipv4.tcp_rmem for each, which no limit here can cover.
+	pipeMemory = 512 << 20
 	// pipeStopTimeout is the time in seconds that the engine gives a pipe to
 	// stop, above the 5 seconds that the pipe gives its connections.
 	pipeStopTimeout = 10
