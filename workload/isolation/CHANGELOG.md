@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/workload/isolation/v0.2.0...workload/isolation/v0.3.0) (2027-01-02)
+
+
+### Features
+
+* **workload/isolation:** add udp payloads and stop one lost packet proving isolation ([#687](https://github.com/aurimasniekis/go-x/issues/687)) ([f7a2509](https://github.com/aurimasniekis/go-x/commit/f7a250986464c20fe1ea8e51b5548cdc48212d52))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/workload/isolation/v0.1.1...workload/isolation/v0.2.0) (2027-01-02)
 
 
