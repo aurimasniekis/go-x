@@ -267,7 +267,13 @@ func (p *Platform) createNetwork(ctx context.Context, n networkCreate, want neti
 		if !want.IsValid() {
 			subnet = p.subnet()
 		}
-		n.IPAM.Config = append([]ipamConfig{{Subnet: subnet.String()}}, n.IPAM.Config...)
+		first := ipamConfig{Subnet: subnet.String()}
+		if !n.Internal {
+			// Engine 28 reports a gateway only when it was asked for, and the
+			// preflight needs the address.
+			first.Gateway = host(subnet, 1).String()
+		}
+		n.IPAM.Config = append([]ipamConfig{first}, n.IPAM.Config...)
 		var out created
 		err = p.api.mutate(ctx, http.MethodPost, "/networks/create", nil, n, &out)
 		n.IPAM.Config = n.IPAM.Config[1:]

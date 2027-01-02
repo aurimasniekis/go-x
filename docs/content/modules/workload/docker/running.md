@@ -45,6 +45,9 @@ size and, if asked, memory; see
 
 ## The gateway
 
+Workloads [without a network](isolation.md#without-a-network) need none: it does
+not have to run, although `New` still wants its address and roots.
+
 The containers of the engine must reach one TCP port of the gateway, over the
 network that [`WithUplinkNetwork`](https://github.com/aurimasniekis/go-x/blob/main/workload/docker/options.go) names (`bridge`). With a
 rootless engine the host is usually reached at one of its network addresses,
@@ -65,7 +68,15 @@ The gateway is a `relay.Listener` of `network/relay`. It has to
 
 Build `workload/bootstrap` for the architecture of the engine and pass it as a
 `bootstrap.BinaryProvider`. The platform imports it once as an image named
-`<prefix>-helper:<checksum>`.
+`<prefix>-helper:<checksum>`. It stays, also after `Close` and `Sweep`, and
+each new version of the binary adds one. To remove the helper images that no
+container uses, of every prefix:
+
+```sh
+docker image prune --all --filter label=com.github.aurimasniekis.go-x.docker.binary
+```
+
+The next `Prepare` imports its own again.
 
 ## What is created
 
@@ -79,6 +90,9 @@ For each workload generation, all named and labelled with the prefix:
 | workload container | shares the holder's namespace; no process until `Start` |
 | two volumes | the injected files, and the relay's configuration |
 
+Without a network there are only the holder, the workload's container and, if
+something is mounted, one volume with the container that fills it.
+
 No container is privileged, gets a capability, uses the host's network or has a
 restart policy. The helpers run with a read-only root as an unprivileged user.
 The workload runs as `Launch.User`, or the image's user, with every capability
@@ -91,6 +105,13 @@ whatever the engine's default is.
 Subnets come from `10.213.0.0/16`; choose another pool with
 [`WithSubnetPool`](https://github.com/aurimasniekis/go-x/blob/main/workload/docker/options.go) if that one is in use.
 
+## Following the output
+
+The instances are an `isolation.LogFollower`: `FollowLogs` writes the output so
+far and what comes, to one writer for each stream, until the workload has ended.
+It fails before `Start` and after `Close`; the
+[limits](isolation.md#limits) of the engine's log apply.
+
 ## Errors
 
 | Error | Meaning |
@@ -99,7 +120,8 @@ Subnets come from `10.213.0.0/16`; choose another pool with
 | `ErrInvalidLaunch` | the launch cannot be run |
 | `ErrExists` | the generation has objects already; close it or sweep |
 | `ErrGatewayToken` | `Launch.GatewayToken` is missing, failed or gave no usable token |
-| `ErrState` | such as a second `Start` |
+| `ErrState` | such as a second `Start`, or `FollowLogs` before it |
+| `ErrTooLarge` | more output than `WithLogLimit` |
 | `*EngineError` | the engine answered with an error |
 | `isolation.ErrBroken` | from `Wait`: the isolation was lost or could not be confirmed |
 | `isolation.ErrStopUnconfirmed` | from `Wait`, with `ErrBroken`: the workload may still run; sweep later |

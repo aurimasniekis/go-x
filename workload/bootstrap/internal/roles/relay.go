@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os/signal"
 	"path/filepath"
 	"syscall"
@@ -72,7 +73,7 @@ func relayClient(ctx context.Context, dir string) (relay.ClientConfig, error) {
 	if _, err := token(ctx); err != nil {
 		return none, err
 	}
-	return relay.ClientConfig{
+	config := relay.ClientConfig{
 		Listen:  c.Listen,
 		Ports:   c.Ports,
 		DNS:     c.DNS,
@@ -80,7 +81,14 @@ func relayClient(ctx context.Context, dir string) (relay.ClientConfig, error) {
 		Gateway: c.Gateway,
 		TLS:     &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, ServerName: c.ServerName},
 		Token:   token,
-	}, nil
+	}
+	if socket := c.GatewaySocket; socket != "" {
+		// Only the way to the gateway changes: TLS still verifies it by name.
+		config.Dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		}
+	}
+	return config, nil
 }
 
 // readToken returns the token in a file, without its line ending. Its errors
