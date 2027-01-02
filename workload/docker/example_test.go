@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"strings"
 	"time"
 
@@ -181,6 +182,60 @@ func ExamplePlatform_Prepare() {
 	code, err := in.Wait(ctx)
 	fmt.Println(code, err)
 	// Output: refused: true
+}
+
+// A workload without a network needs no gateway and no waiver. Its output can
+// be followed while it runs. The stand-in has no helper binary, so nothing is
+// prepared here.
+func ExamplePlatform_PrepareNoNetwork() {
+	engine := standIn()
+	defer engine.Close()
+	p, err := newPlatform(engine.URL)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	ctx := context.Background()
+	in, err := p.PrepareNoNetwork(ctx, isolation.Launch{
+		ID: "build-43", Generation: 1, Image: "alpine:3", Command: []string{"make"},
+	})
+	if err != nil {
+		fmt.Println("no helper binary:", errors.Is(err, bootstrap.ErrNoBinary))
+		return
+	}
+	defer func() { _ = in.Close(ctx) }()
+	if err := in.Start(ctx); err != nil {
+		fmt.Println(err)
+		return
+	}
+	if f, ok := in.(isolation.LogFollower); ok {
+		// Returns when the workload has ended and all of it is written.
+		if err := f.FollowLogs(ctx, os.Stdout, os.Stderr); err != nil {
+			fmt.Println(err)
+		}
+	}
+	fmt.Println(in.Wait(ctx))
+	// Output: no helper binary: true
+}
+
+// ValidateNoNetwork tries the engine for workloads without a network.
+func ExamplePlatform_ValidateNoNetwork() {
+	engine := standIn()
+	defer engine.Close()
+	p, err := newPlatform(engine.URL)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	report, err := p.ValidateNoNetwork(context.Background(), isolation.Profile{})
+	if err != nil {
+		// Here the stand-in has no helper binary; an engine that cannot
+		// isolate gives an *isolation.RefusedError.
+		fmt.Println("not validated:", errors.Is(err, bootstrap.ErrNoBinary))
+		return
+	}
+	fmt.Println(report.NoNetwork)
+	// Output: not validated: true
 }
 
 // Sweep removes what processes left that did not close their instances.

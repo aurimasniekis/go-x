@@ -54,6 +54,8 @@ type fakeContainer struct {
 	exit     int
 	files    map[string][]byte // absolute path in the root file system
 	logs     []byte
+	output   []byte        // what a workload wrote, as the frames of the log stream
+	more     chan struct{} // closed when output grows
 	done     chan struct{} // closed when it ends
 }
 
@@ -86,8 +88,11 @@ type fakeEngine struct {
 	pullable   map[string]bool
 	subscribed []chan event
 	streamsEnd chan struct{}
-	started    map[string]bool // workload "id/generation" that had a process
-	requests   []string
+	followsCut chan struct{} // closed to end followed logs alone
+	// followEnded is sent to when a followed log ends.
+	followEnded chan struct{}
+	started     map[string]bool // workload "id/generation" that had a process
+	requests    []string
 
 	// What tests change.
 	down      bool                   // every request fails
@@ -147,13 +152,14 @@ func newFake(t *testing.T) *fakeEngine {
 		},
 		containers: map[string]*fakeContainer{}, networks: map[string]*fakeNetwork{},
 		volumes: map[string]*fakeVolume{}, images: map[string]fakeImageInfo{}, pullable: map[string]bool{},
-		streamsEnd: make(chan struct{}), started: map[string]bool{}, fail: map[*regexp.Regexp]int{},
+		streamsEnd: make(chan struct{}), followsCut: make(chan struct{}), followEnded: make(chan struct{}, 16), started: map[string]bool{}, fail: map[*regexp.Regexp]int{},
 		gatewayUp: true, kernelVsock: true, accepts: map[string]bool{goodToken: true}, reachable: map[string]bool{},
 	}
 	f.networks["bridge"] = &fakeNetwork{id: "bridge-id", spec: networkCreate{
 		Name: "bridge", Driver: "bridge",
 		IPAM: ipam{Config: []ipamConfig{{Subnet: "172.17.0.0/16", Gateway: "172.17.0.1"}}},
 	}}
+	f.networks["none"] = &fakeNetwork{id: "none-id", spec: networkCreate{Name: "none", Driver: "null", Internal: true}}
 	f.addImage(workImage, "amd64", []string{"/entry"}, []string{"serve"})
 	f.addImage(foreignImage, "arm64", []string{"/entry"}, nil)
 	f.server = httptest.NewServer(f)
@@ -290,6 +296,10 @@ func (f *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if gate != nil {
 		gate(call)
 	}
+	if strings.HasSuffix(path, "/logs") && r.URL.Query().Get("follow") != "" {
+		f.follow(w, r, call, strings.Split(path, "/")[2])
+		return
+	}
 	if r.Method == http.MethodGet && path == "/events" {
 		f.events(w, r)
 		return
@@ -360,6 +370,74 @@ func (f *fakeEngine) events(w http.ResponseWriter, r *http.Request) {
 			}
 			flusher.Flush()
 		case <-end:
+			return
+		case <-r.Context().Done():
+			return
+		}
+	}
+}
+
+// frame is a part of the log stream of a container.
+func frame(stream byte, content []byte) []byte {
+	header := [8]byte{stream}
+	binary.BigEndian.PutUint32(header[4:], uint32(len(content)))
+	return slices.Concat(header[:], content)
+}
+
+// write makes a container write to a stream, with the lock.
+func (f *fakeEngine) write(c *fakeContainer, stream byte, content string) {
+	c.output = append(c.output, frame(stream, []byte(content))...)
+	close(c.more)
+	c.more = make(chan struct{})
+}
+
+// follow streams the output of a container until it ends.
+func (f *fakeEngine) follow(w http.ResponseWriter, r *http.Request, call, id string) {
+	defer func() {
+		select {
+		case f.followEnded <- struct{}{}:
+		default:
+		}
+	}()
+	f.mu.Lock()
+	f.requests = append(f.requests, call+"?follow")
+	c := f.containers[id]
+	failed, end, cut := f.down || c == nil, f.streamsEnd, f.followsCut
+	for re := range f.fail {
+		failed = failed || re.MatchString(call+"?follow")
+	}
+	var done chan struct{}
+	if c != nil {
+		done = c.done
+	}
+	f.mu.Unlock()
+	if failed {
+		refuse(w, 500, "no logs")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		return
+	}
+	for sent := 0; ; {
+		f.mu.Lock()
+		next, more, running := slices.Clone(c.output[sent:]), c.more, c.status == "running"
+		f.mu.Unlock()
+		sent += len(next)
+		if _, err := w.Write(next); err != nil {
+			return
+		}
+		flusher.Flush()
+		if !running {
+			return
+		}
+		select {
+		case <-more:
+		case <-done:
+		case <-end:
+			return
+		case <-cut:
+			// The stream ends with the workload still running.
 			return
 		case <-r.Context().Done():
 			return
@@ -497,6 +575,8 @@ func (f *fakeEngine) network(w http.ResponseWriter, r *http.Request, parts []str
 				}
 			}
 		}
+		// As Engine 28 does, an inspection gives the configuration as it was
+		// asked for: no gateway that nobody named.
 		n := &fakeNetwork{id: "n" + f.id(), spec: spec}
 		f.networks[spec.Name] = n
 		reply(w, 201, created{ID: n.id})
@@ -526,6 +606,10 @@ func (f *fakeEngine) network(w http.ResponseWriter, r *http.Request, parts []str
 			c := f.containers[request.Container]
 			if c == nil {
 				refuse(w, 404, "no such container")
+				return
+			}
+			if _, private := c.networks["none"]; private || strings.HasPrefix(c.spec.HostConfig.NetworkMode, "container:") {
+				refuse(w, 403, "container cannot be connected to multiple networks")
 				return
 			}
 			f.connect(n.spec.Name, c, "")
@@ -681,10 +765,7 @@ func (f *fakeEngine) container(w http.ResponseWriter, r *http.Request, parts []s
 		f.end(c, 137)
 		reply(w, 204, nil)
 	case action == "logs":
-		header := make([]byte, 8)
-		header[0] = 1
-		binary.BigEndian.PutUint32(header[4:], uint32(len(c.logs)))
-		_, _ = w.Write(slices.Concat(header, c.logs))
+		_, _ = w.Write(slices.Concat(frame(1, c.logs), c.output))
 	default:
 		refuse(w, 404, "no such route")
 	}
@@ -722,7 +803,7 @@ func (f *fakeEngine) create(w http.ResponseWriter, r *http.Request, body []byte)
 	spec.Labels = labels
 	c := &fakeContainer{
 		id: f.id(), name: name, spec: spec, networks: map[string]string{}, status: "created",
-		files: map[string][]byte{}, done: make(chan struct{}),
+		files: map[string][]byte{}, done: make(chan struct{}), more: make(chan struct{}),
 	}
 	if spec.NetworkingConfig != nil {
 		for network, e := range spec.NetworkingConfig.EndpointsConfig {
@@ -848,7 +929,13 @@ func (f *fakeEngine) probe(c *fakeContainer, in probe.Input) probe.Output {
 	try := func(t probe.Target, required bool) {
 		o := probe.Observation{Target: t, Outcome: probe.Blocked, TimeoutMillis: in.TimeoutMillis}
 		switch t.Kind {
-		case probe.UDP, probe.Vsock, probe.Interface, probe.BoundTCP, probe.BoundConnect:
+		case probe.UDP, probe.Vsock, probe.BoundTCP, probe.BoundConnect:
+		case probe.Interface:
+			for name := range namespace.networks {
+				if name != "none" {
+					o.Outcome = probe.Reached
+				}
+			}
 		case probe.VsockAny:
 			// The platform's profile refuses every way; 32-bit sockets
 			// leave one open, and so does a container without a filter.
@@ -959,7 +1046,7 @@ func (f *fakeEngine) left() []string {
 		all = append(all, "container "+c.name)
 	}
 	for name := range f.networks {
-		if name != "bridge" {
+		if name != "bridge" && name != "none" {
 			all = append(all, "network "+name)
 		}
 	}

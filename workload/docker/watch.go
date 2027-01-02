@@ -99,6 +99,9 @@ func (in *instance) supervise(ctx context.Context, stream <-chan event) {
 // judgeEvent returns why an event breaks the isolation, or nothing.
 func (in *instance) judgeEvent(ctx context.Context, ev event, restarts *int) string {
 	s := in.box
+	if s.mode == noNetwork {
+		return judgeNoNetwork(s, ev)
+	}
 	switch ev.Type {
 	case "network":
 		network, container := ev.Actor.ID, ev.Actor.Attributes["container"]
@@ -124,6 +127,23 @@ func (in *instance) judgeEvent(ctx context.Context, ev event, restarts *int) str
 			if ev.Action == "pause" {
 				return ""
 			}
+		}
+	}
+	return ""
+}
+
+// judgeNoNetwork returns why an event breaks a workload without a network.
+// Nothing connects or disconnects such a holder but somebody else, and a
+// network that was attached and detached again leaves no other trace.
+func judgeNoNetwork(s *sandbox, ev event) string {
+	switch ev.Type {
+	case "network":
+		if c := ev.Actor.Attributes["container"]; c == s.holderID || c == s.workloadID {
+			return "the network of a workload without one was changed"
+		}
+	case "container":
+		if ev.Actor.ID == s.holderID {
+			return "the holder ended or was changed"
 		}
 	}
 	return ""
@@ -159,15 +179,18 @@ func (in *instance) recheck(ctx context.Context, restarts *int) string {
 	if e.identity() != in.pf.engine.identity() {
 		return "the engine changed"
 	}
-	c, err := in.p.inspect(ctx, in.box.relayID)
-	if err != nil {
-		return "the relay cannot be inspected"
-	}
-	if !c.State.Running && c.State.ExitCode == bootstrap.ExitInterfaceLost && *restarts < maxRestarts {
-		return in.checkRelay(ctx, restarts)
+	relayed := in.box.mode == viaRelay
+	if relayed {
+		c, err := in.p.inspect(ctx, in.box.relayID)
+		if err != nil {
+			return "the relay cannot be inspected"
+		}
+		if !c.State.Running && c.State.ExitCode == bootstrap.ExitInterfaceLost && *restarts < maxRestarts {
+			return in.checkRelay(ctx, restarts)
+		}
 	}
 	// Start reads back itself that the workload has not run.
-	v, err := in.p.readBack(ctx, in.box, running)
+	v, _, err := in.p.readBack(ctx, in.box, running)
 	if err != nil {
 		return "the workload's objects cannot be read back"
 	}
@@ -182,9 +205,11 @@ func (in *instance) recheck(ctx context.Context, restarts *int) string {
 	}
 	if len(v) > 0 {
 		// The relay may have lost its interface while it was read back.
-		c, err := in.p.inspect(ctx, in.box.relayID)
-		if err == nil && !c.State.Running && c.State.ExitCode == bootstrap.ExitInterfaceLost && *restarts < maxRestarts {
-			return in.checkRelay(ctx, restarts)
+		if relayed {
+			c, err := in.p.inspect(ctx, in.box.relayID)
+			if err == nil && !c.State.Running && c.State.ExitCode == bootstrap.ExitInterfaceLost && *restarts < maxRestarts {
+				return in.checkRelay(ctx, restarts)
+			}
 		}
 		reasons := make([]string, len(v))
 		for i := range v {

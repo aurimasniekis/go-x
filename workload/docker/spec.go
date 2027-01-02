@@ -5,9 +5,11 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -22,6 +24,19 @@ const helperUser = "65532:65532"
 // logDriver is set on every container, so that the output stays on the
 // engine, is bounded, and can be read whatever the engine's default is.
 const logDriver = "json-file"
+
+// netMode is what a workload reaches over. The method that made an instance or
+// a preflight says it; it is never derived from what is missing.
+type netMode uint8
+
+const (
+	viaRelay  netMode = iota + 1 // the gateway, through a relay on a network of its own
+	noNetwork                    // nothing: network mode none
+)
+
+// offlineDNS is the resolver of a workload without a network, at which nothing
+// listens. Without it the engine gives the container the resolver of its host.
+const offlineDNS = "127.0.0.1"
 
 // limits are what the platform bounds on one engine.
 type limits struct {
@@ -64,7 +79,11 @@ func relaySysctls() map[string]string {
 
 // sandbox is the objects of one workload on the engine.
 type sandbox struct {
-	set     objectSet
+	set  objectSet
+	mode netMode
+	// files asks for the files volume also when nothing is mounted from it.
+	files bool
+
 	subnet  netip.Prefix
 	relayIP netip.Addr
 
@@ -122,12 +141,16 @@ func (p *Platform) putFiles(ctx context.Context, container, dir string, files ma
 		})
 }
 
-// build creates the network, the volumes, the relay, the holder and the
-// workload's container, which gets no process. The caller removes what was
-// created when it fails.
+// build creates the objects of a workload of the sandbox's mode; with a relay
+// the network, the volumes, the relay, the holder and the workload's container,
+// which gets no process. The caller removes what was created when it fails.
 func (p *Platform) build(ctx context.Context, pf *preflight, s *sandbox, w plan, token []byte) error {
 	set, helper := s.set, pf.helper
 	s.limits, s.user = pf.limits, w.runsAs
+	s.image, s.volumes = w.image, w.volumes
+	if s.mode == noNetwork {
+		return p.buildNoNetwork(ctx, helper, s, w)
+	}
 	s.network = set.name("net")
 	id, subnet, err := p.createNetwork(ctx, networkCreate{
 		Name: s.network, Driver: "bridge", Internal: true, Options: isolatedOptions(), Labels: set.labels,
@@ -136,7 +159,6 @@ func (p *Platform) build(ctx context.Context, pf *preflight, s *sandbox, w plan,
 		return err
 	}
 	s.networkID, s.subnet, s.relayIP = id, subnet, host(subnet, 2)
-	s.image, s.volumes = w.image, w.volumes
 
 	if s.filesVolume, err = p.createVolume(ctx, set, "files"); err != nil {
 		return err
@@ -144,18 +166,7 @@ func (p *Platform) build(ctx context.Context, pf *preflight, s *sandbox, w plan,
 	if s.relayVolume, err = p.createVolume(ctx, set, "relay"); err != nil {
 		return err
 	}
-	// A container that never starts, through which the volumes are filled.
-	fill := p.hardened(s.limits)
-	fill.NetworkMode = "none"
-	fill.Mounts = []mount{
-		{Type: "volume", Source: s.filesVolume, Target: "/files", VolumeOptions: &volumeOptions{NoCopy: true}},
-		{Type: "volume", Source: s.relayVolume, Target: "/relay", VolumeOptions: &volumeOptions{NoCopy: true}},
-	}
-	s.filesID, err = p.createContainer(ctx, set, "fill", containerCreate{
-		Image: helper, Entrypoint: []string{binaryPath, "version"}, User: helperUser,
-		HostConfig: fill,
-	})
-	if err != nil {
+	if err := p.createFiller(ctx, helper, s, map[string]string{"/files": s.filesVolume, "/relay": s.relayVolume}); err != nil {
 		return err
 	}
 	if err := p.fill(ctx, s, w); err != nil {
@@ -175,25 +186,75 @@ func (p *Platform) build(ctx context.Context, pf *preflight, s *sandbox, w plan,
 		return err
 	}
 
-	holder := p.hardened(s.limits)
-	holder.NetworkMode = s.network
-	holder.ReadonlyRootfs = true
-	// Names are asked of the relay only, and no search domain is added.
-	holder.DNS = []string{s.relayIP.String()}
-	holder.DNSSearch = []string{"."}
-	s.holderID, err = p.createContainer(ctx, set, "holder", containerCreate{
-		Image: helper, Entrypoint: []string{binaryPath, "hold"}, User: helperUser, HostConfig: holder,
-		NetworkingConfig: &networkingConfig{EndpointsConfig: map[string]endpointConfig{
+	// Names are asked of the relay only.
+	err = p.startHolder(ctx, helper, s, s.network, s.relayIP.String(),
+		&networkingConfig{EndpointsConfig: map[string]endpointConfig{
 			s.network: {IPAMConfig: &endpointIPAM{IPv4Address: host(subnet, 3).String()}},
-		}},
+		}})
+	if err != nil {
+		return err
+	}
+	return p.createWorkload(ctx, s, w)
+}
+
+// buildNoNetwork creates the holder in network mode none, the files volume if
+// something is mounted from it, and the workload's container.
+func (p *Platform) buildNoNetwork(ctx context.Context, helper string, s *sandbox, w plan) error {
+	if s.files || slices.ContainsFunc(w.inject, func(in isolation.Injection) bool { return !in.Copy }) {
+		var err error
+		if s.filesVolume, err = p.createVolume(ctx, s.set, "files"); err != nil {
+			return err
+		}
+		if err := p.createFiller(ctx, helper, s, map[string]string{"/files": s.filesVolume}); err != nil {
+			return err
+		}
+		if err := p.fill(ctx, s, w); err != nil {
+			return err
+		}
+	}
+	if err := p.startHolder(ctx, helper, s, "none", offlineDNS, nil); err != nil {
+		return err
+	}
+	return p.createWorkload(ctx, s, w)
+}
+
+// createFiller creates a container that never starts, through which the
+// volumes, given by where it mounts them, are filled.
+func (p *Platform) createFiller(ctx context.Context, helper string, s *sandbox, volumes map[string]string) error {
+	fill := p.hardened(s.limits)
+	fill.NetworkMode = "none"
+	for _, at := range slices.Sorted(maps.Keys(volumes)) {
+		fill.Mounts = append(fill.Mounts, mount{
+			Type: "volume", Source: volumes[at], Target: at, VolumeOptions: &volumeOptions{NoCopy: true},
+		})
+	}
+	var err error
+	s.filesID, err = p.createContainer(ctx, s.set, "fill", containerCreate{
+		Image: helper, Entrypoint: []string{binaryPath, "version"}, User: helperUser,
+		HostConfig: fill,
+	})
+	return err
+}
+
+// startHolder creates and starts the container whose network namespace the
+// workload shares. No search domain is added to its resolver.
+func (p *Platform) startHolder(ctx context.Context, helper string, s *sandbox, network, dns string,
+	endpoints *networkingConfig,
+) error {
+	holder := p.hardened(s.limits)
+	holder.NetworkMode = network
+	holder.ReadonlyRootfs = true
+	holder.DNS = []string{dns}
+	holder.DNSSearch = []string{"."}
+	var err error
+	s.holderID, err = p.createContainer(ctx, s.set, "holder", containerCreate{
+		Image: helper, Entrypoint: []string{binaryPath, "hold"}, User: helperUser, HostConfig: holder,
+		NetworkingConfig: endpoints,
 	})
 	if err != nil {
 		return err
 	}
-	if err := p.startContainer(ctx, s.holderID); err != nil {
-		return err
-	}
-	return p.createWorkload(ctx, s, w)
+	return p.startContainer(ctx, s.holderID)
 }
 
 // startRelay creates and starts the relay, on the workload's network and on

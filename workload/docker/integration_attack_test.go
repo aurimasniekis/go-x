@@ -173,26 +173,113 @@ func listen() {
 			}
 		}()
 	}
-	for _, port := range []string{":53", ":9000"} {
-		pc, err := (&net.ListenConfig{}).ListenPacket(ctx, "udp", port)
-		if err != nil {
-			fmt.Println("ERROR", err)
-			continue
-		}
-		go func() {
-			b := make([]byte, 2048)
-			for {
-				n, from, err := pc.ReadFrom(b)
-				if err != nil {
-					return
+	for _, port := range []uint16{53, 9000} {
+		for _, network := range []string{"udp4", "udp6"} {
+			pc, err := listenAnswering(ctx, network, port)
+			if err != nil {
+				// A container need not have IPv6.
+				if network == "udp4" {
+					fmt.Println("ERROR", err)
 				}
-				fmt.Println("RECEIVED", string(b[:n]), "from", from)
-				_, _ = pc.WriteTo([]byte("answer"), from)
+				continue
 			}
-		}()
+			go answer(pc, func(content []byte, from netip.AddrPort) {
+				fmt.Println("RECEIVED", string(content), "from", from)
+			})
+		}
 	}
 	fmt.Println("LISTENING")
 	time.Sleep(time.Hour)
+}
+
+// listenAnswering listens on a UDP port of every address and learns for each
+// datagram the address that it was sent to.
+func listenAnswering(ctx context.Context, network string, port uint16) (*net.UDPConn, error) {
+	level, option := syscall.IPPROTO_IP, syscall.IP_PKTINFO
+	if network == "udp6" {
+		level, option = syscall.IPPROTO_IPV6, syscall.IPV6_RECVPKTINFO
+	}
+	config := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		err := c.Control(func(fd uintptr) { serr = syscall.SetsockoptInt(int(fd), level, option, 1) })
+		return errors.Join(err, serr)
+	}}
+	pc, err := config.ListenPacket(ctx, network, ":"+strconv.Itoa(int(port)))
+	if err != nil {
+		return nil, err
+	}
+	c, ok := pc.(*net.UDPConn)
+	if !ok {
+		return nil, errors.Join(errors.New("not a UDP socket"), pc.Close())
+	}
+	return c, nil
+}
+
+// answer answers every datagram from the address that it was sent to, until
+// the socket is closed. The kernel would choose another where the host has
+// several, and a connected socket drops an answer from there.
+func answer(c *net.UDPConn, received func([]byte, netip.AddrPort)) {
+	b, control := make([]byte, 2048), make([]byte, 128)
+	for {
+		n, size, _, from, err := c.ReadMsgUDPAddrPort(b, control)
+		if err != nil {
+			return
+		}
+		received(b[:n], from)
+		_, _, _ = c.WriteMsgUDPAddrPort([]byte("answer"), sourceOf(control[:size]), from)
+	}
+}
+
+// sourceOf turns the control message that says where a datagram was sent to
+// into one that sends from there.
+func sourceOf(control []byte) []byte {
+	messages, err := syscall.ParseSocketControlMessage(control)
+	if err != nil || len(messages) != 1 {
+		return nil
+	}
+	switch h := messages[0].Header; {
+	case h.Level == syscall.IPPROTO_IP && h.Type == syscall.IP_PKTINFO:
+		info := (*syscall.Inet4Pktinfo)(unsafe.Pointer(&messages[0].Data[0]))
+		info.Spec_dst, info.Ifindex = info.Addr, 0
+	case h.Level == syscall.IPPROTO_IPV6 && h.Type == syscall.IPV6_PKTINFO:
+		(*syscall.Inet6Pktinfo)(unsafe.Pointer(&messages[0].Data[0])).Ifindex = 0
+	default:
+		return nil
+	}
+	// The data is a part of control, so the change is in it.
+	return control
+}
+
+// The listeners of these tests answer from the address that was asked, without
+// which a connected socket has no answer. This needs no engine.
+func TestIntegrationListenerAnswers(t *testing.T) {
+	pc, err := listenAnswering(t.Context(), "udp4", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		answer(pc, func([]byte, netip.AddrPort) {})
+	}()
+	defer func() {
+		_ = pc.Close()
+		<-done
+	}()
+	port := netip.MustParseAddrPort(pc.LocalAddr().String()).Port()
+	// Another address of the loopback than the kernel would answer from.
+	c, err := net.Dial("udp4", netip.AddrPortFrom(netip.MustParseAddr("127.0.0.2"), port).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Write([]byte("question")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Read(make([]byte, 64)); err != nil {
+		t.Error("no answer:", err)
+	}
 }
 
 // forge sends datagrams to port 9000 of each target in Ethernet frames of its
@@ -400,9 +487,15 @@ func newHostListener(t *testing.T) *hostListener {
 		t.Fatal(err)
 	}
 	h.port = netip.MustParseAddrPort(l.Addr().String()).Port()
-	pc, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", ":"+strconv.Itoa(int(h.port)))
-	if err != nil {
-		t.Fatal(err)
+	var sockets []*net.UDPConn
+	for _, network := range []string{"udp4", "udp6"} {
+		pc, err := listenAnswering(t.Context(), network, h.port)
+		switch {
+		case err == nil:
+			sockets = append(sockets, pc)
+		case network == "udp4":
+			t.Fatal(err)
+		}
 	}
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -415,19 +508,14 @@ func newHostListener(t *testing.T) *hostListener {
 			_ = c.Close()
 		}
 	})
-	wg.Go(func() {
-		b := make([]byte, 64)
-		for {
-			_, from, err := pc.ReadFrom(b)
-			if err != nil {
-				return
-			}
-			h.udps.Add(1)
-			_, _ = pc.WriteTo([]byte("answer"), from)
-		}
-	})
+	for _, pc := range sockets {
+		wg.Go(func() { answer(pc, func([]byte, netip.AddrPort) { h.udps.Add(1) }) })
+	}
 	t.Cleanup(func() {
-		_, _ = l.Close(), pc.Close()
+		_ = l.Close()
+		for _, pc := range sockets {
+			_ = pc.Close()
+		}
 		wg.Wait()
 	})
 	return h

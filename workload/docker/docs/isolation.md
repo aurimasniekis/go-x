@@ -6,6 +6,9 @@ summary: "The order of a start, the evidence for each guarantee, what is refused
 
 ## The order of a start
 
+This is the order with a gateway; [without a network](#without-a-network) is
+shorter.
+
 1. The preflight, cached for ten minutes per engine
    ([`WithPreflightTTL`](../options.go)): the platform creates a network, relay,
    holder and probe as for a workload, and listeners outside, on the host side
@@ -38,6 +41,44 @@ A `Start` that fails removes the workload. When that fails too and the engine
 had been asked to start it, the workload breaks, and is killed as a broken one
 is.
 
+## Without a network
+
+`ValidateNoNetwork` and `PrepareNoNetwork` make no network, relay or token, and
+do not look at the uplink or the gateway. The objects are a holder in network
+mode `none` with `127.0.0.1` as its resolver (without that the engine writes the
+host's resolver into `/etc/resolv.conf`), the workload's container in the
+holder's namespace, and a volume if something is mounted.
+
+1. The preflight, cached apart from the one with a gateway: the listeners and
+   their controls as above. The probe in the holder's namespace must reach
+   none of them, find no route, and find no interface besides the loopback,
+   which the control finds. The host address it tries is the gateway of an
+   ordinary network that the preflight makes, and names: Engine 28 does not
+   report one that it chose itself. Where the engine reports none,
+   `network.no_host` is unknown and the launch is refused.
+2. `PrepareNoNetwork` creates the objects, runs the same targets from the
+   holder's namespace, starts watching and reads back.
+3. `Start` reads back and probes again, starts the workload and looks at the
+   holder's networks once more.
+
+The holder's `NetworkSettings.Networks` have to be exactly `none` and the
+workload's empty, before the start and at every later read-back.
+`HostConfig.NetworkMode` is not enough: it still says `none` after a network
+was attached.
+
+**The engine does not prevent that.** It refuses to connect a network to a
+container in mode `none`, but after `disconnect none` a `connect` works, also on
+a running container. Each of the two raises an event, and any connect or
+disconnect of the holder breaks the workload, so that attaching and detaching
+between two read-backs is found too. Detecting is not preventing: from the
+change until the workload is stopped it can use the network. Whoever can make
+the change can call the Engine API, and with that do far more.
+
+The report has no finding of `gateway.reachable`,
+`gateway.arrival_identity` or `gateway.no_routing`, and `network.no_host` is
+enforced: without an interface there is no link for a datagram of any kind, so
+the host's `rp_filter` does not matter.
+
 ## Guarantees and evidence
 
 A version is never evidence. Each guarantee needs configuration that was read
@@ -51,7 +92,7 @@ Two guarantees are never enforced by configuration alone, and
 - `host.no_vsock` needs the `vsock_any` probe and a control that made the
   socket. On a kernel where not even an unfiltered container can, the finding
   is unknown, which refuses.
-- `network.no_host` is never enforced. A host that answers a bound socket makes
+- With a gateway, `network.no_host` is never enforced. A host that answers a bound socket makes
   it missing; silence leaves it partial, since broadcast and multicast are not
   tried and the platform does not read the host's `rp_filter`. The
   [README](../README.md) says what to set.
@@ -89,6 +130,10 @@ that differs from what it asked for.
   policy; other limits or another log driver.
 - A setting of a container that the platform does not know.
 - A second network on the holder; an uplink that is not a bridge network.
+  Without a network, a holder with anything but `none` attached, or a workload
+  with a network of its own.
+- An empty `Launch.Ports` that is not nil; without a network also ports, DNS, a
+  subnet or a gateway token.
 - A relay that forwards packets, or is on other networks than its two.
 - A gateway that cannot be reached or does not accept the token.
 
@@ -118,6 +163,9 @@ The platform goes on trying to stop a broken workload until it succeeds or
 
 A relay that ends because its interface was replaced is started again.
 
+Without a network the workload also breaks on any connect or disconnect event of
+the holder.
+
 ## What the tests show
 
 The integration suite runs the conformance suite of `workload/isolation` on an
@@ -130,6 +178,11 @@ frames, which arrive neither outside nor at the host. Fifty workloads
 connect out as their first instruction (`GOX_DOCKER_STARTS` sets another count), and nothing arrives outside. `curl` and `git`, with no proxy settings, reach an
 allowed upstream and not a forbidden one.
 
+Without a network, a workload tries every address of the host, the gateway and a
+neighbor, which an ordinary container reaches; where that container reaches an
+address of the host not at all, the try is made without a control. A running
+workload is broken by attaching a network in two steps.
+
 With a rootful engine the suite also starts an engine of its own, in a
 container, whose containers have no AppArmor profile, with `rp_filter` 0. There it kills the daemon
 under a running workload, with and without live-restore, puts a server at a
@@ -138,10 +191,12 @@ metadata address of the engine's host, and finds
 refused there with the guarantee only waived, and that it runs with
 `WithAcceptReached`. A
 metadata address that the host holds is refused as `network.no_metadata`.
+Without a network the same host is not reached, also not at the metadata
+address, and nothing has to be waived.
 
 ## Limits
 
-- `network.no_host` is at most partial, see above. An IPv6 link-local address
+- With a gateway, `network.no_host` is at most partial, see above. An IPv6 link-local address
   of the host is not tried: a workload has no IPv6 on its interface, which a
   probe of its routes shows.
 - A metadata address is tried with a bound socket without a control: it shows
@@ -156,3 +211,15 @@ metadata address that the host holds is refused as `network.no_metadata`.
   waited for no longer than the call's context, and goes on running if it does
   not return.
 - CPU and disk are not limited.
+- `Logs` and each `FollowLogs` write at most `WithLogLimit` bytes. The engine
+  keeps one file of `WithEngineLogSize`: what is rotated away is gone, also for
+  a follower that was behind, and nothing says so.
+- The engine can end a followed log before the workload has ended. So
+  `FollowLogs` reads the output once more after the end and writes what the
+  stream did not bring. It returns an error when the workload still runs, when
+  the engine cannot say whether it does or cannot give the output again, and
+  when it was seen running after the stream ended and the engine has rotated
+  away what was read. Output that was rotated away where the workload had ended
+  already is not noticed.
+- Without a network the output, the exit code and timing still leave the
+  workload, and the kernel is shared.

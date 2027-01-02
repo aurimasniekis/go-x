@@ -1,6 +1,7 @@
 // Package docker is an [isolation.Platform] on a Docker Engine, over the
 // Engine's HTTP API: it starts a workload that can reach one gateway and
-// nothing else, checks that this holds, and refuses otherwise.
+// nothing else, checks that this holds, and refuses otherwise. It can also run
+// one without any network ([Platform.PrepareNoNetwork]), which reaches nothing.
 //
 // For every workload it makes one network without a route anywhere, a trusted
 // relay with the workload's token, a holder of the network namespace, and the
@@ -9,7 +10,7 @@
 // that the package imports into the engine. Nothing of the engine's host is
 // mounted, so the engine may be anywhere.
 //
-// network.no_host is never reported enforced. The preflight tries the engine's
+// With a gateway, network.no_host is never reported enforced. The preflight tries the engine's
 // host with a socket that is tied to the workload's interface, and reports
 // missing where the host answers, and refuses even a waiver of it unless
 // [WithAcceptReached] accepts that too, as for anything that an attempt
@@ -20,6 +21,13 @@
 // package's own seccomp profile, which refuses vsock sockets; the probe tries
 // every way to one, and a control without a filter shows that the kernel can
 // make one. See [With32BitSockets].
+//
+// Without a network there is only a holder in network mode none and the
+// workload in its namespace. The engine does not prevent a network from being
+// attached to it later; the package detects that and stops the workload, which
+// can use the network until then (see [Platform.ValidateNoNetwork]).
+//
+// The instances are an [isolation.LogFollower].
 //
 // [New] takes the engine, the gateway and the binaries; [Platform.Validate]
 // tries the engine, [Platform.Prepare] creates and checks a workload and

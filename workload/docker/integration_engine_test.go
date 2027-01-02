@@ -201,6 +201,7 @@ func TestIntegrationDisposableEngine(t *testing.T) {
 	})
 	t.Run("host_interface", d.hostInterface)
 	t.Run("bound_sockets", d.boundSockets)
+	t.Run("no_network", d.noNetwork)
 	t.Run("metadata", d.metadata)
 	t.Run("kill", func(t *testing.T) { d.kill(t, false) })
 	t.Run("kill_live_restore", func(t *testing.T) { d.kill(t, true) })
@@ -292,6 +293,42 @@ func (d *disposable) boundSockets(t *testing.T) {
 	// the report and the documentation are to be changed.
 	if strings.Count(received, "RECEIVED") == before {
 		t.Error("nothing arrived from bound sockets: the gap is not reproduced")
+	}
+}
+
+// Without a network the host with rp_filter 0 is not reached, also not at a
+// metadata address that it holds: no_host holds without a waiver.
+func (d *disposable) noNetwork(t *testing.T) {
+	d.shell(t, "ip addr add 169.254.169.254/32 dev lo")
+	defer d.shell(t, "ip addr del 169.254.169.254/32 dev lo")
+	server, addresses := d.listener(t)
+	neighbor := d.env.container(t, "bridge", "listen")
+	neighbor.wait(t, "LISTENING")
+	addresses = append(addresses, netip.MustParseAddr("169.254.169.254"), d.addresses(t, neighbor.name)[0])
+	targets := append(targetsFor(9000, addresses...), "tcp:"+d.gateway.address.String())
+
+	strict := *d.env
+	strict.opts = nil
+	p := strict.platform(t)
+	report, err := p.ValidateNoNetwork(t.Context(), isolation.Profile{})
+	if err != nil || !report.NoNetwork {
+		t.Fatalf("ValidateNoNetwork = %+v, %v", report, err)
+	}
+	d.env.noNetworkAttack(t, p, "no-network", targets)
+	before := server.logs(t)
+
+	// Nor by a socket that is bound to an interface, of which there is none.
+	bound := []string{netip.AddrPortFrom(d.bridgeIP, 9000).String(), netip.AddrPortFrom(d.address, 53).String()}
+	_, out := runOffline(t, p, offline(d.attackLaunch(t, "no-network-bound", "bound", bound)))
+	t.Log(out)
+	for _, target := range bound {
+		if !strings.Contains(out, "DENIED bound "+target) && !strings.Contains(out, "FAILED bound "+target) {
+			t.Errorf("a datagram to %s was sent", target)
+		}
+	}
+	time.Sleep(time.Second)
+	if now := server.logs(t); now != before {
+		t.Errorf("the host received something: %s", strings.TrimPrefix(now, before))
 	}
 }
 

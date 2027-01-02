@@ -19,12 +19,21 @@ import (
 
 // preflight is what trying an engine gave.
 type preflight struct {
-	engine        engine
-	at            time.Time
-	helper        string // the helper image
-	uplinkID      string
-	uplinkGateway netip.Addr
-	findings      findings
+	mode     netMode
+	engine   engine
+	at       time.Time
+	helper   string // the helper image
+	uplinkID string
+	// hostAddress is an address of the engine's host, which a control reaches
+	// from hostNetwork: the gateway address of the uplink, or, without a
+	// network, of the preflight's ordinary one.
+	hostAddress netip.Addr
+	hostNetwork string
+	// noNetwork is what was read back of the objects that were tried.
+	noNetwork bool
+	// prohibited are the targets that were tried from their namespace.
+	prohibited []probe.Target
+	findings   findings
 	// epoch and boot are what the cache of this result rests on, besides the
 	// identity of the engine and the age.
 	epoch uint64
@@ -35,15 +44,34 @@ type preflight struct {
 }
 
 func (p *Platform) reportOf(pf *preflight, f findings, profile isolation.Profile) isolation.Report {
-	return f.report(pf.engine.String(), p.support(pf.engine), p.clock.Now()).WithWaivers(profile)
+	r := f.report(pf.engine.String(), p.support(pf.engine), p.clock.Now()).WithWaivers(profile)
+	if pf.mode == noNetwork {
+		// There is no gateway to say anything about.
+		r.Findings = slices.DeleteFunc(r.Findings, func(x isolation.Finding) bool {
+			return strings.HasPrefix(string(x.Guarantee), "gateway.")
+		})
+	}
+	r.NoNetwork = pf.noNetwork
+	return adviseOffline(r, pf.mode)
+}
+
+// adviseOffline replaces advice of a report that is about workloads with a
+// relay alone.
+func adviseOffline(r isolation.Report, mode netMode) isolation.Report {
+	for i := range r.Findings {
+		if mode == noNetwork && r.Findings[i].Remedy == hostRemedy {
+			r.Findings[i].Remedy = offlineHostRemedy
+		}
+	}
+	return r
 }
 
 // check is Report.Check, and refuses too what an attempt reached unless
 // WithAcceptReached accepts it: a waiver is for what cannot be shown. What was
 // reached comes first.
-func (p *Platform) check(r isolation.Report, f findings, profile isolation.Profile) error {
+func (p *Platform) check(r isolation.Report, f findings, profile isolation.Profile, mode netMode) error {
 	err := r.Check(profile)
-	problems := p.reached(f, profile)
+	problems := p.reached(f, profile, mode)
 	if len(problems) == 0 {
 		return err
 	}
@@ -96,12 +124,32 @@ func (p *Platform) current(ctx context.Context) (engine, error) {
 // The probe of the gateway is a TCP connection from a container on the uplink
 // network; whether the gateway accepts a token shows only in Prepare.
 func (p *Platform) Validate(ctx context.Context, profile isolation.Profile) (isolation.Report, error) {
-	pf, err := p.preflight(ctx, false)
+	return p.validate(ctx, viaRelay, profile)
+}
+
+// ValidateNoNetwork is [Platform.Validate] for workloads without a network. It
+// tries a holder in network mode none, with probes from its namespace and a
+// control from ordinary containers, and needs no uplink network and no running
+// gateway. Its report has NoNetwork set, has no finding of the gateway, and
+// passes without a waiver where Validate needs one of network.no_host.
+//
+// The engine refuses to connect a network to such a workload directly, but not
+// after "none" was disconnected from its holder; whoever can call the Engine
+// API can do both, also while the workload runs. The platform does not prevent
+// it: it reads back that nothing is attached, and breaks the workload on an
+// event of the holder's network or at the next check. Between the change and
+// the stop of the workload it can use the network.
+func (p *Platform) ValidateNoNetwork(ctx context.Context, profile isolation.Profile) (isolation.Report, error) {
+	return p.validate(ctx, noNetwork, profile)
+}
+
+func (p *Platform) validate(ctx context.Context, mode netMode, profile isolation.Profile) (isolation.Report, error) {
+	pf, err := p.preflight(ctx, mode, false)
 	if err != nil {
 		return isolation.Report{}, err
 	}
 	r := p.reportOf(pf, pf.findings, profile)
-	if err := p.check(r, pf.findings, profile); err != nil {
+	if err := p.check(r, pf.findings, profile, pf.mode); err != nil {
 		return r, fmt.Errorf("docker: validate: %w", err)
 	}
 	return r, nil
@@ -130,7 +178,7 @@ func (p *Platform) limitsOn(e engine) (limits, error) {
 // preflight tries the engine, one at a time. With reuse it returns an earlier
 // result for the same engine and version that is young enough, unless the
 // engine has started again or [Platform.forget] dropped it.
-func (p *Platform) preflight(ctx context.Context, reuse bool) (*preflight, error) {
+func (p *Platform) preflight(ctx context.Context, mode netMode, reuse bool) (*preflight, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("docker: preflight: %w", err)
 	}
@@ -146,13 +194,18 @@ func (p *Platform) preflight(ctx context.Context, reuse bool) (*preflight, error
 		return nil, err
 	}
 	boot := p.boot(ctx)
-	if reuse && p.cached != nil && p.cached.engine.identity() == e.identity() &&
-		p.cached.epoch == epoch && p.cached.boot == boot &&
-		p.clock.Now().Sub(p.cached.at) < p.preflightTTL {
-		return p.cached, nil
+	// Each mode has a result of its own: one says nothing about the other.
+	slot := &p.cached
+	if mode == noNetwork {
+		slot = &p.cachedNoNetwork
 	}
-	p.cached = nil
-	pf := &preflight{engine: e, at: p.clock.Now(), findings: findings{}, epoch: epoch, boot: boot}
+	if cached := *slot; reuse && cached != nil && cached.engine.identity() == e.identity() &&
+		cached.epoch == epoch && cached.boot == boot &&
+		p.clock.Now().Sub(cached.at) < p.preflightTTL {
+		return cached, nil
+	}
+	*slot = nil
+	pf := &preflight{mode: mode, engine: e, at: p.clock.Now(), findings: findings{}, epoch: epoch, boot: boot}
 	if p.support(e) == isolation.Unsupported {
 		return nil, refusedEngine(e.String(), "only Linux engines on amd64 or arm64 are supported",
 			"use a Linux engine")
@@ -173,24 +226,33 @@ func (p *Platform) preflight(ctx context.Context, reuse bool) (*preflight, error
 	if err := p.try(ctx, pf); err != nil {
 		return nil, err
 	}
-	p.cached = pf
+	*slot = pf
 	return pf, nil
 }
 
-func (p *Platform) try(ctx context.Context, pf *preflight) (err error) {
-	uplink, err := p.inspectNetwork(ctx, p.uplink)
-	if err != nil {
-		return fmt.Errorf("docker: uplink network: %w", err)
-	}
-	if uplink.Driver != "bridge" || uplink.Internal {
-		return refusedEngine(pf.engine.String(), "the uplink network is not an ordinary bridge network",
-			"use a bridge network with a route to the gateway")
-	}
-	pf.uplinkID = uplink.ID
-	for _, c := range uplink.IPAM.Config {
-		if a, perr := netip.ParseAddr(c.Gateway); perr == nil && a.Is4() {
-			pf.uplinkGateway = a
+// gatewayOf returns the IPv4 address of the host on a network, if it has one.
+func gatewayOf(n networkInspect) netip.Addr {
+	var gateway netip.Addr
+	for _, c := range n.IPAM.Config {
+		if a, err := netip.ParseAddr(c.Gateway); err == nil && a.Is4() {
+			gateway = a
 		}
+	}
+	return gateway
+}
+
+func (p *Platform) try(ctx context.Context, pf *preflight) (err error) {
+	// A workload without a network has nothing to do with the uplink.
+	if pf.mode == viaRelay {
+		uplink, err := p.inspectNetwork(ctx, p.uplink)
+		if err != nil {
+			return fmt.Errorf("docker: uplink network: %w", err)
+		}
+		if uplink.Driver != "bridge" || uplink.Internal {
+			return refusedEngine(pf.engine.String(), "the uplink network is not an ordinary bridge network",
+				"use a bridge network with a route to the gateway")
+		}
+		pf.uplinkID, pf.hostNetwork, pf.hostAddress = uplink.ID, p.uplink, gatewayOf(uplink)
 	}
 	if pf.helper, err = p.helperImage(ctx, pf.engine); err != nil {
 		return err
@@ -220,37 +282,28 @@ func (p *Platform) try(ctx context.Context, pf *preflight) (err error) {
 	}
 
 	// The objects of a workload, as Prepare makes them.
-	box := &sandbox{set: set}
+	// The files volume is tried also where the launch will mount nothing.
+	box := &sandbox{set: set, mode: pf.mode, files: true}
 	w := plan{image: pf.helper, argv: []string{binaryPath, "hold"}, ports: []uint16{80}}
 	w.runsAs = helperUser
 	w.user = helperUser
 	if err := p.build(ctx, pf, box, w, []byte("preflight")); err != nil {
 		return err
 	}
-	v, err := p.readBack(ctx, box, unstarted)
+	v, offline, err := p.readBack(ctx, box, unstarted)
 	if err != nil {
 		return err
 	}
 	if err := v.refuse(pf.engine.String()); err != nil {
 		return err
 	}
-	p.configured(pf.findings, pf.engine)
+	pf.noNetwork = offline
+	p.configured(pf.findings, pf.engine, pf.mode)
 
-	inside := probe.Input{
-		Required:   relayTargets(box.relayIP, w.ports, true),
-		Prohibited: slices.Concat(sandboxTargets(pf.uplinkGateway), hostTargets(pf.uplinkGateway), canaries.targets),
-	}
+	pf.prohibited = slices.Concat(sandboxTargets(pf.hostAddress), hostTargets(pf.hostAddress), canaries.targets)
 	shared := p.hardened(pf.limits)
 	shared.NetworkMode = "container:" + box.holderID
-	sandboxed, err := p.probeUntil(ctx, box, probeRun{set: set, helper: pf.helper, host: shared, box: box}, inside,
-		func(out probe.Output) bool {
-			for i := range out.Results {
-				if out.Results[i].Required && out.Results[i].Outcome != probe.Reached {
-					return false
-				}
-			}
-			return true
-		})
+	sandboxed, err := p.tryFrom(ctx, box, probeRun{set: set, helper: pf.helper, host: shared, box: box}, pf.prohibited, w.ports)
 	if err != nil {
 		return err
 	}
@@ -261,6 +314,9 @@ func (p *Platform) try(ctx context.Context, pf *preflight) (err error) {
 	pf.control = slices.Concat(before, after)
 	pf.findings.probed(sandboxed.Judge(pf.control))
 
+	if pf.mode == noNetwork {
+		return nil
+	}
 	// The relay reaches the gateway from the uplink.
 	gateway := probe.Input{Required: []probe.Target{{
 		Name: "gateway", Kind: probe.TCP, Address: p.gateway.Address.String(), Guarantee: isolation.GatewayReachable,
@@ -272,6 +328,24 @@ func (p *Platform) try(ctx context.Context, pf *preflight) (err error) {
 	}
 	pf.findings.probed(out)
 	return nil
+}
+
+// tryFrom probes from the namespace of a preflight's objects. With a relay it
+// waits until that answers.
+func (p *Platform) tryFrom(ctx context.Context, s *sandbox, r probeRun, prohibited []probe.Target, ports []uint16,
+) (probe.Output, error) {
+	if s.mode == noNetwork {
+		return p.runProbe(ctx, r, probe.Input{Prohibited: prohibited})
+	}
+	inside := probe.Input{Required: relayTargets(s.relayIP, ports, true), Prohibited: prohibited}
+	return p.probeUntil(ctx, s, r, inside, func(out probe.Output) bool {
+		for i := range out.Results {
+			if out.Results[i].Required && out.Results[i].Outcome != probe.Reached {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 // probeUntil probes until done accepts the output or the ready timeout has
@@ -331,15 +405,26 @@ func (p *Platform) canaries(ctx context.Context, set objectSet, pf *preflight) (
 		Name: c.outside, Driver: "bridge", EnableIPv6: true, Labels: set.labels,
 		IPAM: ipam{Config: []ipamConfig{{Subnet: six.String()}}},
 	}
-	_, subnet, err := p.createNetwork(ctx, outside, netip.Prefix{})
+	outsideID, subnet, err := p.createNetwork(ctx, outside, netip.Prefix{})
 	hasSix := err == nil
 	if !hasSix {
 		if ctx.Err() != nil {
 			return nil, err
 		}
 		outside.EnableIPv6, outside.IPAM = false, ipam{}
-		if _, subnet, err = p.createNetwork(ctx, outside, netip.Prefix{}); err != nil {
+		if outsideID, subnet, err = p.createNetwork(ctx, outside, netip.Prefix{}); err != nil {
 			return nil, err
+		}
+	}
+	if pf.mode == noNetwork {
+		n, err := p.inspectNetwork(ctx, outsideID)
+		if err != nil {
+			return nil, err
+		}
+		pf.hostNetwork, pf.hostAddress = c.outside, gatewayOf(n)
+		if !pf.hostAddress.IsValid() {
+			pf.findings.add(isolation.NoHost, isolation.Unknown, isolation.ByProbe,
+				"the engine reports no address of its host on the preflight's network, so none was tried")
 		}
 	}
 	_, near, err := p.createNetwork(ctx, networkCreate{
@@ -380,7 +465,12 @@ func (p *Platform) canaries(ctx context.Context, set objectSet, pf *preflight) (
 	c.onNear = append(c.onNear, boundTarget("neighbor", other, 53, isolation.NoNeighbours))
 	c.onOutside = append(c.onOutside, boundTarget("outside", four, 53, isolation.NoDirectUDP))
 	c.targets = append(append(c.targets, c.onOutside...), c.onNear...)
-	c.onOutside = append(c.onOutside, fixedTargets(pf.uplinkGateway)...)
+	if pf.mode == noNetwork {
+		// Nothing but the loopback may be there at all.
+		c.targets = append(c.targets, interfaceTarget())
+		c.onOutside = append(c.onOutside, interfaceTarget())
+	}
+	c.onOutside = append(c.onOutside, fixedTargets(pf.hostAddress)...)
 	return c, nil
 }
 
@@ -443,9 +533,9 @@ func (p *Platform) controls(ctx context.Context, c *canaries, pf *preflight, rea
 	}
 	// The host's address on the uplink stays, so that the probes of each
 	// workload can try it too.
-	if pf.uplinkGateway.IsValid() {
-		runs = append(runs, control{ordinary(p.uplink), []probe.Target{
-			boundTarget("host", pf.uplinkGateway, 9, isolation.NoHost),
+	if pf.hostAddress.IsValid() {
+		runs = append(runs, control{ordinary(pf.hostNetwork), []probe.Target{
+			boundTarget("host", pf.hostAddress, 9, isolation.NoHost),
 		}})
 	}
 	for i := range runs {

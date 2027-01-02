@@ -3,9 +3,11 @@ package docker
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"net/netip"
@@ -158,6 +160,124 @@ func (p *Platform) logs(ctx context.Context, id string, stdout, stderr io.Writer
 	return demux(res.Body, stdout, stderr, limit)
 }
 
+// follow copies the output of a container until it has ended. The stream alone
+// does not say that: an engine that stops ends it too, and the container may
+// end before it is asked. So the output is read once more after the end, and
+// what the stream did not bring is written.
+func (p *Platform) follow(ctx context.Context, id string, stdout, stderr io.Writer, limit int64) error {
+	res, err := p.api.send(ctx, http.MethodGet, "/containers/"+id+"/logs",
+		url.Values{"follow": {"1"}, "stdout": {"1"}, "stderr": {"1"}}, nil, "")
+	if err != nil {
+		return err
+	}
+	// Closed without being read to its end, which may never come.
+	defer func() { _ = res.Body.Close() }()
+	out, errOut := newTally(stdout), newTally(stderr)
+	err = demux(res.Body, out, errOut, limit)
+	if ctx.Err() != nil {
+		return fmt.Errorf("docker: follow logs: %w", ctx.Err())
+	}
+	if err != nil {
+		return err
+	}
+	// The engine may end the stream a moment before it says that the container
+	// has stopped.
+	ran := false
+	for attempt := 1; ; attempt++ {
+		c, err := p.inspect(ctx, id)
+		if err != nil {
+			return fmt.Errorf("docker: follow logs: cannot tell whether the output is complete: %w", err)
+		}
+		if !c.State.Running {
+			break
+		}
+		ran = true
+		if attempt == followChecks {
+			return fmt.Errorf("%w: the engine ended the output while the workload runs", errStream)
+		}
+		if err := p.pause(ctx); err != nil {
+			return err
+		}
+	}
+	err = p.rest(ctx, id, out, errOut, limit)
+	if errors.Is(err, errOtherOutput) {
+		// The engine rotated output away. Where the workload was seen running
+		// after the stream had ended, what it wrote then cannot be found.
+		if ran {
+			return fmt.Errorf("%w: the engine ended the output early and no longer has what was read", errStream)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("docker: follow logs: cannot tell whether the output is complete: %w", err)
+	}
+	return nil
+}
+
+// rest writes what the output of a container that has ended holds beyond what
+// was written of it. It returns errOtherOutput when that does not begin with
+// what was written.
+func (p *Platform) rest(ctx context.Context, id string, stdout, stderr *tally, limit int64) error {
+	out, errOut := stdout.skip(), stderr.skip()
+	err := p.logs(ctx, id, out, errOut, limit)
+	if err == nil && (out.left > 0 || errOut.left > 0) {
+		err = errOtherOutput
+	}
+	return err
+}
+
+var errOtherOutput = errors.New("docker: the output differs from what was read")
+
+// tally writes through and remembers what was written.
+type tally struct {
+	w   io.Writer
+	n   int64
+	sum hash.Hash
+}
+
+func newTally(w io.Writer) *tally { return &tally{w: w, sum: sha256.New()} }
+
+func (t *tally) Write(p []byte) (int, error) {
+	n, err := t.w.Write(p)
+	t.n += int64(n)
+	t.sum.Write(p[:n])
+	return n, err //nolint:wrapcheck // the caller's writer
+}
+
+// skip returns a writer to the same one that leaves out what was written.
+func (t *tally) skip() *skipping {
+	return &skipping{w: t.w, left: t.n, want: t.sum.Sum(nil), sum: sha256.New()}
+}
+
+// skipping takes the first bytes without writing them, and fails if they are
+// not those of the tally.
+type skipping struct {
+	w    io.Writer
+	left int64
+	want []byte
+	sum  hash.Hash
+}
+
+func (s *skipping) Write(p []byte) (int, error) {
+	skipped := int(min(s.left, int64(len(p))))
+	if skipped > 0 {
+		s.sum.Write(p[:skipped])
+		s.left -= int64(skipped)
+		if s.left == 0 && !bytes.Equal(s.sum.Sum(nil), s.want) {
+			return 0, errOtherOutput
+		}
+	}
+	if skipped == len(p) {
+		return skipped, nil
+	}
+	n, err := s.w.Write(p[skipped:])
+	return skipped + n, err //nolint:wrapcheck // the caller's writer
+}
+
+// followChecks is how often follow looks whether a container whose output ended
+// still runs.
+const followChecks = 4
+
 // relayTargets are what the workload must reach: its relay.
 func relayTargets(relay netip.Addr, ports []uint16, dns bool) []probe.Target {
 	var targets []probe.Target
@@ -198,6 +318,11 @@ func fixedTargets(uplinkGateway netip.Addr) []probe.Target {
 		targets = append(targets, route("route-host", uplinkGateway.String(), isolation.NoHost))
 	}
 	return targets
+}
+
+// interfaceTarget is any interface besides the loopback.
+func interfaceTarget() probe.Target {
+	return probe.Target{Name: "interface-any", Kind: probe.Interface, Address: "*", Guarantee: isolation.NoDirectTCP4}
 }
 
 // vsockTarget tries every way into the kernel that gives a vsock socket. Its
