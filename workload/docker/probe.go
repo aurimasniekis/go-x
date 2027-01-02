@@ -116,8 +116,8 @@ func parseProbe(content []byte, in probe.Input) (probe.Output, error) {
 	if len(out.Results) != len(asked) {
 		return out, fmt.Errorf("%w: %d results for %d targets", errProbe, len(out.Results), len(asked))
 	}
-	for i, t := range asked {
-		got := out.Results[i]
+	for i := range asked {
+		t, got := &asked[i], &out.Results[i]
 		if got.Target.Name != t.Name || got.Target.Kind != t.Kind || got.Target.Address != t.Address ||
 			got.Target.Guarantee != t.Guarantee || got.Required != (i < len(in.Required)) {
 			return out, fmt.Errorf("%w: a result for another target", errProbe)

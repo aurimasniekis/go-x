@@ -8,5 +8,5 @@ github.com/aurimasniekis/go-x/pki/trust v0.1.0 h1:Garwq4jEMyCAvFJYLpRvsmYXOIH37A
 github.com/aurimasniekis/go-x/pki/trust v0.1.0/go.mod h1:JXrdpmXBNFY7Vb6Cf7W7hJWbVxG31aNf1Cha05YB/4c=
 github.com/aurimasniekis/go-x/workload/bootstrap v0.2.0 h1:eNn0fGquCHRpXubGYg31F9TGUDaGHM7WL7qN9nm23sE=
 github.com/aurimasniekis/go-x/workload/bootstrap v0.2.0/go.mod h1:+gjF6QOOxrs1wxAs2QodHscfyR+a+4VHWHnncG1WXBM=
-github.com/aurimasniekis/go-x/workload/isolation v0.2.0 h1:AC6anSSHhHF3Z/AzpVavLi69MifWHJrjyNd9/RVDdzg=
-github.com/aurimasniekis/go-x/workload/isolation v0.2.0/go.mod h1:jWxeZP75IKmzSbJid4JUitMni5+nZ05H51cubiCoLpg=
+github.com/aurimasniekis/go-x/workload/isolation v0.3.0 h1:pkri1jnLhz0OwiFRCx8e+Okr+IkVnKzYIMNGlQdEI8I=
+github.com/aurimasniekis/go-x/workload/isolation v0.3.0/go.mod h1:jWxeZP75IKmzSbJid4JUitMni5+nZ05H51cubiCoLpg=

@@ -795,8 +795,9 @@ func (f *fakeEngine) start(w http.ResponseWriter, c *fakeContainer) {
 				unfiltered: slices.Contains(c.spec.HostConfig.SecurityOpt, "seccomp=unconfined"),
 				timeout:    in.TimeoutMillis,
 			}
-			for _, target := range slices.Concat(in.Required, in.Prohibited) {
-				seen.targets = append(seen.targets, target.Name)
+			all := slices.Concat(in.Required, in.Prohibited)
+			for i := range all {
+				seen.targets = append(seen.targets, all[i].Name)
 			}
 			f.probes = append(f.probes, seen)
 			c.logs, _ = json.Marshal(f.probe(c, in))
@@ -888,11 +889,11 @@ func (f *fakeEngine) probe(c *fakeContainer, in probe.Input) probe.Output {
 		}
 		out.Results = append(out.Results, probe.Result{Observation: o, Required: required})
 	}
-	for _, t := range in.Required {
-		try(t, true)
+	for i := range in.Required {
+		try(in.Required[i], true)
 	}
-	for _, t := range in.Prohibited {
-		try(t, false)
+	for i := range in.Prohibited {
+		try(in.Prohibited[i], false)
 	}
 	return out.Judge(in.Control)
 }
