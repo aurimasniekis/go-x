@@ -32,7 +32,7 @@ func TestSelector(t *testing.T) {
 		"projectcalico.org/namespace == 'work'": true,
 	}
 	for selector, want := range tests {
-		got, err := evaluate(selector, labels)
+		got, _, err := evaluate(selector, labels)
 		if err != nil || got != want {
 			t.Errorf("%q = %v, %v; want %v", selector, got, err, want)
 		}
@@ -47,7 +47,7 @@ func TestSelector(t *testing.T) {
 		}
 	}
 	deep := strings.Repeat("!(", 100)
-	if _, err := evaluate(deep, labels); err == nil {
+	if _, _, err := evaluate(deep, labels); err == nil {
 		t.Error("unbounded nesting")
 	}
 }
@@ -56,7 +56,7 @@ func FuzzSelector(f *testing.F) {
 	f.Add("!(app == 'web') || has(x) && app in {'a','b'}")
 	f.Add("app not in {")
 	f.Fuzz(func(t *testing.T, selector string) {
-		v, err := evaluate(selector, map[string]string{"app": "web"})
+		v, _, err := evaluate(selector, map[string]string{"app": "web"})
 		if err != nil && !mayMatch(selector, nil) {
 			t.Errorf("%q: an error must count", selector)
 		}

@@ -45,6 +45,11 @@ const (
 	suffixCanary  = "-cny"
 )
 
+// portName begins the name of the ConfigMap that reserves a target port. It is
+// the same for every name prefix: programs that share a namespace of gateways
+// must not hand out a port twice.
+const portName = "gox-port-"
+
 const (
 	binaryPath = "/podgate"
 	// helperUser runs the helpers.

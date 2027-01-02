@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 
@@ -48,7 +49,7 @@ func (p *Platform) prepare(ctx context.Context, l isolation.Launch, validation b
 	in := p.newInstance(g, w, c) //nolint:contextcheck // the instance outlives the call
 	if err := in.build(ctx); err != nil {
 		report := in.Report()
-		if derr := in.discard(ctx); derr != nil {
+		if derr := in.discard(ctx, killGrace); derr != nil {
 			err = fmt.Errorf("%w; cleanup: %w", err, derr)
 		}
 		// What is left waits for Sweep, which spares what is claimed.
@@ -180,7 +181,7 @@ func (p *Platform) reserve(ctx context.Context, g generation, owner Owner) (uint
 		port := uint16(first + int(p.next%uint32(n)))
 		p.next++
 		p.mu.Unlock()
-		name := p.prefix + "-port-" + strconv.Itoa(int(port))
+		name := portName + strconv.Itoa(int(port))
 		meta := p.meta(g, partPort, name, p.gateway.Namespace, owner)
 		meta.Annotations[annotationPorts] = strconv.Itoa(int(port))
 		_, err := p.create(ctx, p.path(p.gateway.Namespace, "configmaps"), configMap{
@@ -425,6 +426,9 @@ func (in *instance) createPod(ctx context.Context) error {
 		return err
 	}
 	in.node = got.Spec.NodeName
+	if in.rules.AddedLabels, err = p.topology(ctx, in.node, got.Metadata.Labels); err != nil {
+		return err
+	}
 	if in.sources, err = addresses(got.Status.PodIPs); err != nil {
 		return err
 	}
@@ -453,6 +457,24 @@ func addresses(list []podIP) ([]netip.Addr, error) {
 		out = append(out, a)
 	}
 	return out, nil
+}
+
+// topology returns those of the labels of a Pod that the admission plugin
+// PodTopologyLabels of Kubernetes adds: the zone and region of its node, with
+// the values of the node. Any other label that the platform did not set stays a
+// change of the Pod.
+func (p *Platform) topology(ctx context.Context, name string, labels map[string]string) (map[string]string, error) {
+	var n node
+	if err := p.api.Get(ctx, "/api/v1/nodes/"+url.PathEscape(name), &n); err != nil {
+		return nil, fmt.Errorf("kubernetes: read the node of the Pod: %w", err)
+	}
+	added := map[string]string{}
+	for _, key := range []string{"topology.kubernetes.io/zone", "topology.kubernetes.io/region"} {
+		if v, ok := labels[key]; ok && v == n.Metadata.Labels[key] {
+			added[key] = v
+		}
+	}
+	return added, nil
 }
 
 var errPodEnded = errors.New("kubernetes: the Pod ended or cannot start")
@@ -498,8 +520,8 @@ func (in *instance) verify(ctx context.Context) error {
 	switch {
 	case got.Metadata.UID != in.podUID:
 		return refuse(isolation.FailsClosed, "the Pod was replaced")
-	case samePod(raw, in.want) != nil:
-		return refuse(isolation.FixedNetwork, samePod(raw, in.want).Error())
+	case samePod(raw, in.want, in.rules.AddedLabels) != nil:
+		return refuse(isolation.FixedNetwork, samePod(raw, in.want, in.rules.AddedLabels).Error())
 	case statusOf(got.Status.InitContainerStatuses, containerGate).State.Running == nil:
 		return refuse(isolation.VerifiedFirst, "the start gate does not run")
 	}

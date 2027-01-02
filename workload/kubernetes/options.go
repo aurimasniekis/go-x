@@ -367,8 +367,10 @@ func New(api API, gw Gateway, ns Namespaces, network Network, helperImage string
 	if _, ok := network.(interface{ Proven(evidence.Token) }); ok {
 		support = isolation.Unverified
 	}
-	return &Platform{
-		api: client, gateway: gw, namespaces: ns, network: network, helper: helperImage,
+	p := &Platform{
+		api: client, gateway: gw, namespaces: ns, helper: helperImage,
 		support: support, config: c, poll: pollInterval, active: map[string]bool{},
-	}, nil
+	}
+	p.network = guarded{p: p, network: network}
+	return p, nil
 }

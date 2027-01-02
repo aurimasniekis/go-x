@@ -17,8 +17,10 @@ import (
 // The API groups of Calico: its custom resources, and the same through its API
 // server. One of them is enough.
 func groups() []string {
-	return []string{"/apis/crd.projectcalico.org/v1", "/apis/projectcalico.org/v3"}
+	return []string{"/apis/crd.projectcalico.org/v1", apiServerGroup}
 }
+
+const apiServerGroup = "/apis/projectcalico.org/v3"
 
 var errNotServed = errors.New("calico: the API server does not serve the resource")
 
@@ -44,38 +46,92 @@ func calicoList[T any](ctx context.Context, n *Network, path string) ([]T, error
 	return all, nil
 }
 
-// The resources of policy.networking.k8s.io, which may or may not be
-// installed.
-func adminPaths() []string {
-	return []string{
-		"/apis/policy.networking.k8s.io/v1alpha1/adminnetworkpolicies",
-		"/apis/policy.networking.k8s.io/v1alpha1/baselineadminnetworkpolicies",
-		"/apis/policy.networking.k8s.io/v1alpha2/clusternetworkpolicies",
+// The API of cluster-wide policies, which may or may not be installed, and
+// what is known of it.
+const adminGroup = "/apis/policy.networking.k8s.io"
+
+func adminVersions() map[string][]string {
+	return map[string][]string{
+		"v1alpha1": {"adminnetworkpolicies", "baselineadminnetworkpolicies"},
+		"v1alpha2": {"clusternetworkpolicies"},
 	}
 }
 
+func adminPaths() []string {
+	var paths []string
+	for _, version := range slices.Sorted(maps.Keys(adminVersions())) {
+		for _, resource := range adminVersions()[version] {
+			paths = append(paths, adminGroup+"/"+version+"/"+resource)
+		}
+	}
+	return paths
+}
+
 // adminAllows names the cluster-wide policies that allow or pass anything in
-// the direction. Whom they select is not looked at.
+// the direction. Whom they select is not looked at. A version or a resource of
+// their API that is not known is named too: nothing is known of what it allows.
 func (n *Network) adminAllows(ctx context.Context, ingress bool) ([]string, error) {
+	var group struct {
+		Versions []struct {
+			Version string `json:"version"`
+		} `json:"versions"`
+	}
+	err := n.api.Get(ctx, adminGroup, &group)
+	if kube.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("calico: look for cluster policies: %w", err)
+	}
 	var out []string
-	for _, path := range adminPaths() {
-		list, err := kube.List[adminPolicy](ctx, n.api, path, "")
-		if kube.IsNotFound(err) {
+	for _, v := range group.Versions {
+		known, ok := adminVersions()[v.Version]
+		if !ok {
+			out = append(out, "cluster policies of the unknown version "+kube.Clean(v.Version))
 			continue
 		}
-		if err != nil {
-			return nil, fmt.Errorf("calico: list %s: %w", path, err)
+		var served struct {
+			Resources []struct {
+				Name string `json:"name"`
+			} `json:"resources"`
 		}
-		for i := range list {
-			rules := list[i].Spec.Egress
-			if ingress {
-				rules = list[i].Spec.Ingress
-			}
-			for _, r := range rules {
-				if r.Action != "Deny" {
-					out = append(out, "cluster policy "+list[i].Metadata.Name)
-					break
+		if err := n.api.Get(ctx, adminGroup+"/"+v.Version, &served); err != nil {
+			return nil, fmt.Errorf("calico: look for cluster policies: %w", err)
+		}
+		for _, r := range served.Resources {
+			name, _, sub := strings.Cut(r.Name, "/")
+			switch {
+			case sub:
+			case !slices.Contains(known, name):
+				out = append(out, "cluster policies of the unknown resource "+kube.Clean(name))
+			default:
+				allowing, err := n.adminList(ctx, adminGroup+"/"+v.Version+"/"+name, ingress)
+				if err != nil {
+					return nil, err
 				}
+				out = append(out, allowing...)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (n *Network) adminList(ctx context.Context, path string, ingress bool) ([]string, error) {
+	list, err := kube.List[adminPolicy](ctx, n.api, path, "")
+	if err != nil {
+		return nil, fmt.Errorf("calico: list %s: %w", path, err)
+	}
+	var out []string
+	for i := range list {
+		rules := list[i].Spec.Egress
+		if ingress {
+			rules = list[i].Spec.Ingress
+		}
+		// Only "Deny" is known to allow nothing.
+		for _, r := range rules {
+			if r.Action != "Deny" {
+				out = append(out, "cluster policy "+list[i].Metadata.Name)
+				break
 			}
 		}
 	}
@@ -120,11 +176,12 @@ func (n *Network) subjects(ctx context.Context, namespace, serviceAccount string
 	if s.namespace == nil {
 		s.namespace = map[string]string{}
 	}
+	s.namespace[namespaceName] = namespace
+	s.namespace["projectcalico.org/name"] = namespace
+	// Calico gives a Pod the labels of its namespace, and its name.
 	for k, v := range s.namespace {
 		s.pod["pcns."+k] = v
 	}
-	s.namespace[namespaceName] = namespace
-	s.namespace["projectcalico.org/name"] = namespace
 	s.pod["projectcalico.org/namespace"] = namespace
 	s.pod["projectcalico.org/orchestrator"] = "k8s"
 	s.pod["projectcalico.org/serviceaccount"] = serviceAccount
@@ -147,17 +204,49 @@ func allows(rules []calicoRule, relevant func(calicoRule) bool) bool {
 	})
 }
 
-// calicoPolicies are the global policies and those of a namespace.
-func (n *Network) calicoPolicies(ctx context.Context, namespace string) (global, namespaced []calicoPolicy, err error) {
+// copyPrefix begins the names under which the API server of Calico shows the
+// policies of Kubernetes of the default tier.
+const copyPrefix = "knp.default."
+
+// calicoPolicies are the global policies and those of a namespace. kubernetes
+// are the names of the NetworkPolicies of the namespace: what Calico's API
+// server shows as a copy of one of them is judged as that. Anything else that
+// is named like a copy is judged as a policy of Calico: the name alone says
+// nothing.
+func (n *Network) calicoPolicies(ctx context.Context, namespace string, kubernetes []string) (global, namespaced []calicoPolicy, err error) {
 	if global, err = calicoList[calicoPolicy](ctx, n, "/globalnetworkpolicies"); err != nil {
 		return nil, nil, err
 	}
-	if namespaced, err = calicoList[calicoPolicy](ctx, n, "/namespaces/"+namespace+"/networkpolicies"); err != nil {
-		return nil, nil, err
+	served := false
+	for _, group := range groups() {
+		list, err := kube.List[calicoPolicy](ctx, n.api, group+"/namespaces/"+namespace+"/networkpolicies", "")
+		if kube.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("calico: list the policies of %s: %w", namespace, err)
+		}
+		served = true
+		if group == apiServerGroup {
+			list = slices.DeleteFunc(list, func(p calicoPolicy) bool {
+				name, copied := strings.CutPrefix(p.Metadata.Name, copyPrefix)
+				return copied && slices.Contains(kubernetes, name)
+			})
+		}
+		namespaced = append(namespaced, list...)
 	}
-	// Calico's own copies of the policies of Kubernetes are judged as those.
-	namespaced = slices.DeleteFunc(namespaced, func(p calicoPolicy) bool { return strings.HasPrefix(p.Metadata.Name, "knp.") })
+	if !served {
+		return nil, nil, fmt.Errorf("%w: networkpolicies", errNotServed)
+	}
 	return global, namespaced, nil
+}
+
+func policyNames(list []networkPolicy) []string {
+	names := make([]string, len(list))
+	for i := range list {
+		names[i] = list[i].Metadata.Name
+	}
+	return names
 }
 
 // Widening names the other policies that select the Pod of r, or may, and
@@ -166,6 +255,9 @@ func (n *Network) Widening(ctx context.Context, r kubernetes.Rules) ([]string, e
 	if err := check(r); err != nil {
 		return nil, err
 	}
+	// Every label the Pod has, also those that Kubernetes added.
+	labels := maps.Clone(r.Labels)
+	maps.Copy(labels, r.AddedLabels)
 	var out []string
 	list, err := kube.List[networkPolicy](ctx, n.api, policies(r.Namespace), "")
 	if err != nil {
@@ -175,15 +267,15 @@ func (n *Network) Widening(ctx context.Context, r kubernetes.Rules) ([]string, e
 		p := &list[i]
 		name := p.Metadata.Name
 		if name != r.Name && name != n.denyName() && len(p.Spec.Ingress)+len(p.Spec.Egress) > 0 &&
-			matches(p.Spec.PodSelector, r.Labels) {
+			matches(p.Spec.PodSelector, labels) {
 			out = append(out, "NetworkPolicy "+name)
 		}
 	}
-	s, err := n.subjects(ctx, r.Namespace, "", r.Labels)
+	s, err := n.subjects(ctx, r.Namespace, "", labels)
 	if err != nil {
 		return nil, err
 	}
-	global, namespaced, err := n.calicoPolicies(ctx, r.Namespace)
+	global, namespaced, err := n.calicoPolicies(ctx, r.Namespace, policyNames(list))
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +406,7 @@ func (n *Network) exposed(ctx context.Context, r kubernetes.Rules, to kubernetes
 	if err != nil {
 		return nil, fmt.Errorf("calico: list policies: %w", err)
 	}
-	global, namespaced, err := n.calicoPolicies(ctx, to.Namespace)
+	global, namespaced, err := n.calicoPolicies(ctx, to.Namespace, policyNames(list))
 	if err != nil {
 		return nil, err
 	}

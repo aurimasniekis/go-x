@@ -2,8 +2,10 @@ package kubernetes
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/netip"
+	"slices"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
 )
@@ -118,7 +120,12 @@ type Rules struct {
 	// Labels are all labels of the workload's Pod. They select exactly this
 	// workload generation.
 	Labels map[string]string
-	Egress []Peer // the gateway only
+	// AddedLabels are the labels that Kubernetes added to the Pod when it was
+	// scheduled, the zone and region of its node. The policies do not select
+	// by them, but another policy may: Widening has to judge the Pod by Labels
+	// and AddedLabels together. Empty before there is a Pod.
+	AddedLabels map[string]string
+	Egress      []Peer // the gateway only
 	// Owner owns what is created in Namespace, PeerOwner what is created in
 	// the namespace of the gateway.
 	Owner, PeerOwner Owner
@@ -186,6 +193,24 @@ type Network interface {
 	// what does not carry r.Labels stays. With no Egress[].TCP the ports do
 	// not matter. Removing what is gone is no error.
 	Remove(ctx context.Context, r Rules) error
+}
+
+// podLabels are all labels of the Pod.
+func (r Rules) podLabels() map[string]string {
+	all := maps.Clone(r.Labels)
+	maps.Copy(all, r.AddedLabels)
+	return all
+}
+
+// clone is r, for code that may keep or change it.
+func (r Rules) clone() Rules {
+	r.Labels, r.AddedLabels = maps.Clone(r.Labels), maps.Clone(r.AddedLabels)
+	r.Egress = slices.Clone(r.Egress)
+	for i := range r.Egress {
+		r.Egress[i].Labels = maps.Clone(r.Egress[i].Labels)
+		r.Egress[i].TCP, r.Egress[i].UDP = slices.Clone(r.Egress[i].TCP), slices.Clone(r.Egress[i].UDP)
+	}
+	return r
 }
 
 // ImageInfo is what the platform cannot read from the cluster about an image.

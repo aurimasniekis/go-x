@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Object is a stored object.
@@ -32,12 +33,24 @@ type Cluster struct {
 	NoGC bool
 	// KeepPods leaves deleted Pods in place, marked as being deleted.
 	KeepPods bool
+	// Stubborn makes the programs of Pods ignore SIGTERM: a Pod that is deleted
+	// lasts as long as its grace period.
+	Stubborn bool
+	// TopologyLabels copies the zone and region of the node to a Pod when it is
+	// scheduled, as the admission plugin of Kubernetes 1.35 does.
+	TopologyLabels bool
+	// AdminVersions are the versions of policy.networking.k8s.io that are
+	// installed; none is installed by default.
+	AdminVersions []string
 	// HostOpen makes the node of a Pod reachable although policies select it.
 	HostOpen bool
 	// Deaf lists addresses, as "ip:port", at which nothing ever answers.
 	Deaf map[string]bool
 	// Open lists addresses that answer whoever the network lets through.
 	Open map[string]bool
+	// Now is the time of the API server, for creation timestamps; nil is the
+	// system clock.
+	Now func() time.Time
 	// Unenforced leaves the policies stored and without effect, as before a
 	// node has put them in place.
 	Unenforced bool
@@ -53,17 +66,18 @@ type Cluster struct {
 	// Listening are the ports of the gateway Pods.
 	Listening map[int]bool
 
-	mu      sync.Mutex
-	objects map[string]Object
-	version int
-	serial  int
-	free    []string // addresses of removed Pods, for the next ones
-	watches map[chan struct{}]string
-	pods    map[string]*kubelet // by UID
-	started map[string]int      // Pods whose workload ran, by instance and generation
-	server  *httptest.Server
-	closed  bool
-	running sync.WaitGroup
+	mu       sync.Mutex
+	objects  map[string]Object
+	version  int
+	serial   int
+	free     []string // addresses of removed Pods, for the next ones
+	watches  map[chan struct{}]string
+	pods     map[string]*kubelet // by UID
+	started  map[string]int      // Pods whose workload ran, by instance and generation
+	server   *httptest.Server
+	closed   bool
+	running  sync.WaitGroup
+	stopping chan struct{}
 }
 
 // New starts a cluster with two nodes, the namespaces gw, work, ctl and host,
@@ -72,7 +86,7 @@ type Cluster struct {
 func New() *Cluster {
 	c := &Cluster{
 		objects: map[string]Object{}, watches: map[chan struct{}]string{}, pods: map[string]*kubelet{},
-		started: map[string]int{}, Listening: map[int]bool{9999: true}, Deaf: map[string]bool{}, Open: map[string]bool{}, NodeCanaries: map[string]bool{},
+		started: map[string]int{}, stopping: make(chan struct{}), Listening: map[int]bool{9999: true}, Deaf: map[string]bool{}, Open: map[string]bool{}, NodeCanaries: map[string]bool{},
 	}
 	c.server = httptest.NewServer(c)
 	for _, ns := range []string{"default", "kube-system", "gw", "work", "ctl", "host"} {
@@ -134,6 +148,9 @@ func (c *Cluster) URL() string { return c.server.URL }
 // Close stops the Pods and the server.
 func (c *Cluster) Close() {
 	c.mu.Lock()
+	if !c.closed {
+		close(c.stopping)
+	}
 	c.closed = true
 	for _, k := range c.pods {
 		k.stop()
@@ -258,6 +275,13 @@ func (c *Cluster) Paths(part string) []string {
 	return out
 }
 
+func (c *Cluster) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
 func (c *Cluster) store(path string, o Object) {
 	m := Map(o, "metadata")
 	if m["uid"] == nil {
@@ -331,10 +355,48 @@ func fail(w http.ResponseWriter, status int, reason string) {
 	reply(w, status, Object{"kind": "Status", "reason": reason, "message": reason})
 }
 
+const adminGroup = "/apis/policy.networking.k8s.io"
+
 // served reports whether the path belongs to an API that is installed.
-func served(path string) bool {
-	return !strings.HasPrefix(path, "/apis/projectcalico.org/") &&
-		!strings.HasPrefix(path, "/apis/policy.networking.k8s.io/")
+func (c *Cluster) served(path string) bool {
+	if rest, ok := strings.CutPrefix(path, adminGroup); ok {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		version, _, _ := strings.Cut(strings.TrimPrefix(rest, "/"), "/")
+		return len(c.AdminVersions) > 0 && (version == "" || slices.Contains(c.AdminVersions, version))
+	}
+	return !strings.HasPrefix(path, "/apis/projectcalico.org/")
+}
+
+// discover answers the discovery of the installed group of admin policies.
+func (c *Cluster) discover(w http.ResponseWriter, path string) bool {
+	if path != adminGroup && !strings.HasPrefix(path, adminGroup+"/") {
+		return false
+	}
+	rest := strings.Trim(strings.TrimPrefix(path, adminGroup), "/")
+	if strings.Contains(rest, "/") {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if rest == "" {
+		var versions []any
+		for _, v := range c.AdminVersions {
+			versions = append(versions, Object{"version": v})
+		}
+		reply(w, http.StatusOK, Object{"name": "policy.networking.k8s.io", "versions": versions})
+		return true
+	}
+	names := []string{"clusternetworkpolicies"}
+	if rest == "v1alpha1" {
+		names = []string{"adminnetworkpolicies", "baselineadminnetworkpolicies"}
+	}
+	var resources []any
+	for _, n := range names {
+		resources = append(resources, Object{"name": n}, Object{"name": n + "/status"})
+	}
+	reply(w, http.StatusOK, Object{"resources": resources})
+	return true
 }
 
 // isCollection reports whether a path names a collection.
@@ -389,8 +451,9 @@ func (c *Cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "/version":
 		reply(w, http.StatusOK, Object{"gitVersion": "v1.36.4"})
-	case !served(path):
+	case !c.served(path):
 		fail(w, http.StatusNotFound, "NotFound")
+	case r.Method == http.MethodGet && c.discover(w, path):
 	case r.URL.Query().Get("watch") == "true":
 		c.watch(w, r)
 	case strings.HasSuffix(path, "/log"):
@@ -407,13 +470,29 @@ func (c *Cluster) list(w http.ResponseWriter, r *http.Request) {
 	defer c.mu.Unlock()
 	items := []any{}
 	prefix := r.URL.Path + "/"
+	metadataOnly := strings.Contains(r.Header.Get("Accept"), "as=PartialObjectMetadataList")
+	from, _ := strconv.Atoi(r.URL.Query().Get("continue"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	next, matched := "", 0
 	for _, path := range slices.Sorted(maps.Keys(c.objects)) {
 		name, ok := strings.CutPrefix(path, prefix)
-		if ok && !strings.Contains(name, "/") && selected(c.objects[path], r.URL.Query()) {
+		if !ok || strings.Contains(name, "/") || !selected(c.objects[path], r.URL.Query()) {
+			continue
+		}
+		matched++
+		switch {
+		case matched <= from:
+		case limit > 0 && len(items) == limit:
+			next = strconv.Itoa(from + limit)
+		case metadataOnly:
+			items = append(items, Object{"metadata": c.objects[path]["metadata"]})
+		default:
 			items = append(items, c.objects[path])
 		}
 	}
-	reply(w, http.StatusOK, Object{"metadata": Object{"resourceVersion": strconv.Itoa(c.version)}, "items": items})
+	reply(w, http.StatusOK, Object{
+		"metadata": Object{"resourceVersion": strconv.Itoa(c.version), "continue": next}, "items": items,
+	})
 }
 
 func (c *Cluster) watch(w http.ResponseWriter, r *http.Request) {
@@ -505,6 +584,7 @@ func (c *Cluster) object(w http.ResponseWriter, r *http.Request, body []byte) {
 			return
 		}
 		delete(Map(in, "metadata"), "uid")
+		Map(in, "metadata")["creationTimestamp"] = c.now().UTC().Format(time.RFC3339)
 		if c.Mutate != nil {
 			c.Mutate(path, in)
 		}
@@ -555,7 +635,11 @@ func (c *Cluster) object(w http.ResponseWriter, r *http.Request, body []byte) {
 		case strings.Contains(path, "/pods/") && grace > 0:
 			Map(o, "metadata")["deletionTimestamp"] = "2000-01-01T00:00:00Z"
 			c.touch(path, o)
-			c.later(path, Text(o, "metadata", "uid"))
+			after := tick
+			if c.Stubborn {
+				after = time.Duration(grace) * time.Second
+			}
+			c.later(path, Text(o, "metadata", "uid"), after)
 		default:
 			c.remove(path)
 		}

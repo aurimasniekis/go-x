@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -47,7 +48,15 @@ type instance struct {
 
 	op sync.Mutex // one Start or Close at a time
 
+	// The stopping of a broken workload, which outlives the watch and ends
+	// when the instance is closed.
+	stopping context.Context //nolint:containedctx // of the goroutines of stops
+	halt     context.CancelFunc
+	stops    sync.WaitGroup
+
 	mu       sync.Mutex // guards what follows
+	closing  bool       // Close removes the Pod
+	deleting bool       // the platform asked for the Pod to be deleted
 	podUID   string
 	found    findings
 	started  bool // the gate was let go
@@ -68,6 +77,7 @@ func (p *Platform) newInstance(g generation, w *plan, c cluster) *instance {
 		broken: make(chan struct{}), done: make(chan struct{}), poke: make(chan struct{}, 1),
 	}
 	in.work = func(task func(context.Context)) { in.tasks.Go(func() { task(life) }) }
+	in.stopping, in.halt = context.WithCancel(context.Background())
 	in.found.features(c.network.Features)
 	return in
 }
@@ -96,7 +106,8 @@ func (in *instance) Start(ctx context.Context) error {
 		if kube.IsNotFound(err) && !errors.Is(err, isolation.ErrRefused) {
 			err = fmt.Errorf("%w: %w", in.refuse(isolation.VerifiedFirst, "the Pod or an object of it is gone"), err)
 		}
-		if derr := in.discard(ctx); derr != nil {
+		// The workload may exist, with more than it may have: it is killed.
+		if derr := in.discard(ctx, killGrace); derr != nil {
 			return fmt.Errorf("%w; cleanup: %w", err, derr)
 		}
 		return err
@@ -335,7 +346,25 @@ func failed(err error, what string) verdict {
 func (in *instance) check(ctx context.Context) verdict {
 	p := in.p
 	var got pod
-	err := p.api.Get(ctx, p.path(p.namespaces.Workload, "pods/"+in.gen.name), &got)
+	var raw json.RawMessage
+	err := p.api.Get(ctx, p.path(p.namespaces.Workload, "pods/"+in.gen.name), &raw)
+	if err == nil {
+		err = json.Unmarshal(raw, &got)
+	}
+	in.mu.Lock()
+	released, closing := in.released, in.closing
+	in.mu.Unlock()
+	// While Close removes the Pod, what becomes of it is expected, and what
+	// may reach it is still checked: it may run for its grace period.
+	if closing {
+		switch {
+		case kube.IsNotFound(err):
+			return verdict{}
+		case err != nil:
+			return failed(err, "the Pod cannot be read")
+		}
+		return in.checkAround(ctx)
+	}
 	switch {
 	case kube.IsNotFound(err):
 		return verdict{broken: "the Pod was deleted"}
@@ -344,9 +373,6 @@ func (in *instance) check(ctx context.Context) verdict {
 	case got.Metadata.UID != in.podUID:
 		return verdict{broken: "the Pod was replaced"}
 	}
-	in.mu.Lock()
-	released := in.released
-	in.mu.Unlock()
 	s := statusOf(got.Status.ContainerStatuses, containerWorkload).State
 	switch {
 	case got.Status.Reason == "Evicted" && got.Status.Phase == "Failed":
@@ -357,8 +383,10 @@ func (in *instance) check(ctx context.Context) verdict {
 		return verdict{ended: true, code: code, err: ErrEvicted}
 	case got.Metadata.DeletionTimestamp != "":
 		return verdict{broken: "the Pod is being deleted"}
-	case !maps.Equal(got.Metadata.Labels, in.rules.Labels):
+	case !maps.Equal(got.Metadata.Labels, in.rules.podLabels()):
 		return verdict{broken: "the labels of the Pod changed"}
+	case samePod(raw, in.want, in.rules.AddedLabels) != nil:
+		return verdict{broken: samePod(raw, in.want, in.rules.AddedLabels).Error()}
 	case s.Terminated != nil && released:
 		return verdict{ended: true, code: s.Terminated.ExitCode}
 	case got.Status.Phase == "Failed" || got.Status.Phase == "Succeeded":
@@ -366,6 +394,12 @@ func (in *instance) check(ctx context.Context) verdict {
 	case s.Running != nil && !released:
 		return verdict{broken: "the workload runs although it was not started"}
 	}
+	return in.checkAround(ctx)
+}
+
+// checkAround reads what says which network the Pod has.
+func (in *instance) checkAround(ctx context.Context) verdict {
+	p := in.p
 	c, err := p.read(ctx)
 	if err != nil {
 		return failed(err, "the cluster cannot be read")
@@ -444,87 +478,6 @@ func (in *instance) Wait(ctx context.Context) (int, error) {
 // Broken is closed when the isolation is lost or can no longer be confirmed.
 func (in *instance) Broken() <-chan struct{} { return in.broken }
 
-// breakWith closes Broken and stops the workload. It runs in a task of the
-// instance.
-func (in *instance) breakWith(why string) {
-	reason := fmt.Errorf("%w: %s", isolation.ErrBroken, kube.Clean(why))
-	in.mu.Lock()
-	if in.closed || in.reason != nil {
-		in.mu.Unlock()
-		return
-	}
-	in.reason = reason
-	close(in.broken)
-	in.mu.Unlock()
-	in.p.log.Warn("kubernetes: isolation broken", "workload", in.gen.id, "generation", in.gen.generation, "reason", kube.Clean(why))
-
-	// It goes on when the instance is closed in the meantime.
-	ctx, cancel := context.WithTimeout(context.Background(), in.p.callTimeout+in.p.stopTimeout)
-	defer cancel()
-	// Connections first: they outlive every policy.
-	if err := in.detach(ctx); err != nil {
-		in.p.log.Warn("kubernetes: detach failed", "workload", in.gen.id, "error", err)
-	}
-	code, err := in.p.stopPod(ctx, in.p.namespaces.Workload, in.gen.name, in.podUID)
-	in.mu.Lock()
-	defer in.mu.Unlock()
-	if err != nil {
-		in.finishLocked(-1, fmt.Errorf("%w: %w: %w", reason, isolation.ErrStopUnconfirmed, err))
-		return
-	}
-	in.finishLocked(code, reason)
-}
-
-var errUnconfirmed = errors.New("kubernetes: nothing shows that the container stopped")
-
-// stopPod deletes the Pod and returns the exit code of the workload, or an
-// error when nothing shows that it stopped: a Pod that someone else removed
-// may still run on its node.
-func (p *Platform) stopPod(ctx context.Context, namespace, name, uid string) (int, error) {
-	path := p.path(namespace, "pods/"+name)
-	ended := func(got *pod) (int, bool) {
-		if t := statusOf(got.Status.ContainerStatuses, containerWorkload).State.Terminated; t != nil {
-			return t.ExitCode, true
-		}
-		return killedCode, got.Status.Phase == "Failed" || got.Status.Phase == "Succeeded"
-	}
-	var got pod
-	if err := p.api.Get(ctx, path, &got); err != nil {
-		return -1, errors.Join(errUnconfirmed, err)
-	}
-	if got.Metadata.UID != uid {
-		return -1, errUnconfirmed
-	}
-	if code, ok := ended(&got); ok {
-		return code, p.api.Delete(ctx, path, uid, 0)
-	}
-	// Only a deletion that this platform asked for, with a grace period that
-	// the kubelet has to answer, is confirmed by the Pod being gone.
-	ours := got.Metadata.DeletionTimestamp == ""
-	if err := p.api.Delete(ctx, path, uid, max(1, int(p.stopTimeout.Seconds()))); err != nil {
-		return -1, errors.Join(errUnconfirmed, err)
-	}
-	for {
-		var now pod
-		err := p.api.Get(ctx, path, &now)
-		switch {
-		case kube.IsNotFound(err) && ours:
-			return killedCode, nil
-		case kube.IsNotFound(err):
-			return -1, errUnconfirmed
-		case err == nil && now.Metadata.UID == uid:
-			if code, ok := ended(&now); ok {
-				return code, nil
-			}
-		}
-		select {
-		case <-p.clock.After(p.poll):
-		case <-ctx.Done():
-			return -1, errors.Join(errUnconfirmed, ctx.Err())
-		}
-	}
-}
-
 // Logs writes the output of the workload's container to stdout. Kubernetes
 // keeps both streams in one, so stderr gets nothing.
 func (in *instance) Logs(ctx context.Context, stdout, _ io.Writer) error {
@@ -541,11 +494,13 @@ func (in *instance) Logs(ctx context.Context, stdout, _ io.Writer) error {
 	return in.p.api.Raw(ctx, in.p.path(in.p.namespaces.Workload, "pods/"+in.gen.name)+"/log", q, stdout, in.p.logLimit)
 }
 
-// Close stops the workload and removes everything of the instance.
+// Close stops the workload and removes everything of the instance. A workload
+// that runs is given the stop timeout; one that broke is killed at once, also
+// when its isolation breaks while it is being closed.
 func (in *instance) Close(ctx context.Context) error {
 	in.op.Lock()
 	defer in.op.Unlock()
-	return in.discard(ctx)
+	return in.discard(ctx, max(killGrace, int(in.p.stopTimeout.Seconds())))
 }
 
 // cleanupContext gives removal a time of its own, whatever became of ctx.
@@ -553,23 +508,38 @@ func (p *Platform) cleanupContext(ctx context.Context) (context.Context, context
 	return context.WithTimeout(context.WithoutCancel(ctx), 2*p.callTimeout+p.stopTimeout)
 }
 
-// discard stops and removes everything. The caller holds op, or nothing else
-// knows the instance yet.
-func (in *instance) discard(ctx context.Context) error {
+// stopWatching ends the work that looks at the instance.
+func (in *instance) stopWatching() {
+	in.end()
+	in.tasks.Wait()
+}
+
+// discard stops and removes everything, giving the workload grace seconds
+// unless it broke. The caller holds op, or nothing else knows the instance
+// yet. The instance is watched until its Pod is gone.
+func (in *instance) discard(ctx context.Context, grace int) error {
 	in.mu.Lock()
 	closed := in.closed
+	in.closing = !closed
+	if in.reason != nil {
+		grace = killGrace
+	}
 	in.mu.Unlock()
 	if closed {
 		return nil
 	}
-	in.end()
-	in.tasks.Wait()
+	in.signal()
 
 	ctx, cancel := in.p.cleanupContext(ctx)
 	defer cancel()
-	if err := in.p.remove(ctx, in.gen, &attached{attachment: in.attachment(in.sources), told: in.told}); err != nil {
-		// Nothing watches a workload that is being removed, so one that may
-		// still run counts as broken.
+	err := in.p.remove(ctx, in.gen, &removal{
+		attachment: in.attachment(in.sources), told: in.told, grace: grace,
+		deleting: in.asked, stopped: in.stopWatching,
+	})
+	in.stopWatching()
+	if err != nil {
+		// Nothing watches a workload that could not be removed, so one that
+		// may still run counts as broken.
 		in.mu.Lock()
 		running := in.started
 		select {
@@ -577,6 +547,7 @@ func (in *instance) discard(ctx context.Context) error {
 			running = false
 		default:
 		}
+		in.closing = false
 		in.mu.Unlock()
 		if running {
 			in.breakWith("the workload could not be removed: " + err.Error()) //nolint:contextcheck // it has a time of its own
@@ -584,8 +555,12 @@ func (in *instance) discard(ctx context.Context) error {
 		return err
 	}
 	in.mu.Lock()
-	defer in.mu.Unlock()
 	in.closed = true
+	in.mu.Unlock()
+	in.halt()
+	in.stops.Wait()
+	in.mu.Lock()
+	defer in.mu.Unlock()
 	// Removed while it ran, or never started.
 	if in.started {
 		in.finishLocked(killedCode, in.reason)

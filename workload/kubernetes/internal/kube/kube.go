@@ -118,7 +118,7 @@ func New(base string, hc *http.Client, timeout time.Duration) (*Client, error) {
 	return &Client{base: u, http: &c, timeout: timeout}, nil
 }
 
-func (c *Client) request(ctx context.Context, method, path string, query url.Values, contentType string, body any) (*http.Response, error) {
+func (c *Client) request(ctx context.Context, method, path string, query url.Values, accept, contentType string, body any) (*http.Response, error) {
 	var r io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -137,7 +137,10 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 	if body != nil {
 		req.Header.Set("Content-Type", contentType)
 	}
-	req.Header.Set("Accept", "application/json, */*")
+	if accept == "" {
+		accept = "application/json, */*"
+	}
+	req.Header.Set("Accept", accept)
 	res, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes: %s %s: %w", method, path, err)
@@ -166,9 +169,13 @@ func drain(res *http.Response) {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, contentType string, body, out any) error {
+	return c.doAccept(ctx, method, path, query, "", contentType, body, out)
+}
+
+func (c *Client) doAccept(ctx context.Context, method, path string, query url.Values, accept, contentType string, body, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	res, err := c.request(ctx, method, path, query, contentType, body)
+	res, err := c.request(ctx, method, path, query, accept, contentType, body)
 	if err != nil {
 		return err
 	}
@@ -209,6 +216,12 @@ func (c *Client) Patch(ctx context.Context, path string, body any) error {
 // than zero leaves it to the server. An object that is gone is no error; one
 // with another UID gives an error that [IsConflict] matches.
 func (c *Client) Delete(ctx context.Context, path, uid string, grace int) error {
+	_, err := c.DeleteFound(ctx, path, uid, grace)
+	return err
+}
+
+// DeleteFound is Delete, and reports whether the object was there.
+func (c *Client) DeleteFound(ctx context.Context, path, uid string, grace int) (bool, error) {
 	opts := map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "propagationPolicy": "Background"}
 	if uid != "" {
 		opts["preconditions"] = map[string]any{"uid": uid}
@@ -218,9 +231,9 @@ func (c *Client) Delete(ctx context.Context, path, uid string, grace int) error 
 	}
 	err := c.do(ctx, http.MethodDelete, path, nil, "application/json", opts, nil)
 	if IsNotFound(err) {
-		return nil
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }
 
 type page struct {
@@ -231,13 +244,31 @@ type page struct {
 	Items []json.RawMessage `json:"items"`
 }
 
+// metadataOnly asks for the metadata of the objects of a collection and nothing
+// of what is in them.
+const metadataOnly = "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"
+
 // List reads every page of the collection at path. selector is a label
 // selector or empty.
 func List[T any](ctx context.Context, c *Client, path, selector string) ([]T, error) {
+	return list[T](ctx, c, path, selector, "")
+}
+
+// ListMetadata is List without the contents of the objects: T takes their
+// metadata only. What other parties put into a collection, such as large
+// ConfigMaps, does not make it too large to read.
+func ListMetadata[T any](ctx context.Context, c *Client, path, selector string) ([]T, error) {
+	return list[T](ctx, c, path, selector, metadataOnly)
+}
+
+// list reads pages of pageSize objects, and smaller ones where a page is over
+// the bound.
+func list[T any](ctx context.Context, c *Client, path, selector, accept string) ([]T, error) {
 	var all []T
 	next := ""
-	for range maxPages {
-		q := url.Values{"limit": {strconv.Itoa(pageSize)}}
+	limit := pageSize
+	for pages := 0; pages < maxPages; {
+		q := url.Values{"limit": {strconv.Itoa(limit)}}
 		if selector != "" {
 			q.Set("labelSelector", selector)
 		}
@@ -245,9 +276,15 @@ func List[T any](ctx context.Context, c *Client, path, selector string) ([]T, er
 			q.Set("continue", next)
 		}
 		var p page
-		if err := c.do(ctx, http.MethodGet, path, q, "", nil, &p); err != nil {
+		err := c.doAccept(ctx, http.MethodGet, path, q, accept, "", nil, &p)
+		if errors.Is(err, ErrTooLarge) && limit > 1 {
+			limit = max(1, limit/4)
+			continue
+		}
+		if err != nil {
 			return nil, err
 		}
+		pages++
 		for _, raw := range p.Items {
 			var v T
 			if err := json.Unmarshal(raw, &v); err != nil {
@@ -267,7 +304,7 @@ func List[T any](ctx context.Context, c *Client, path, selector string) ([]T, er
 func (c *Client) Raw(ctx context.Context, path string, query url.Values, w io.Writer, limit int64) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	res, err := c.request(ctx, http.MethodGet, path, query, "", nil)
+	res, err := c.request(ctx, http.MethodGet, path, query, "", "", nil)
 	if err != nil {
 		return err
 	}
@@ -334,7 +371,7 @@ func (c *Client) watchOnce(ctx context.Context, path string, query url.Values, v
 	// A server that goes silent must not hold the watch forever.
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	res, err := c.request(ctx, http.MethodGet, path, q, "", nil)
+	res, err := c.request(ctx, http.MethodGet, path, q, "", "", nil)
 	if err != nil {
 		if status(err, http.StatusGone) {
 			return errExpired

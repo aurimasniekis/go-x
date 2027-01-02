@@ -632,6 +632,7 @@ func TestCondition6Widening(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t)
 			e.c.Do(func(c *fakecluster.Cluster) {
+				c.AdminVersions = []string{"v1alpha1", "v1alpha2"}
 				c.Deny = func(method, path string) (int, string) {
 					if method == "LIST" && strings.HasSuffix(path, resource) {
 						return http.StatusForbidden, "Forbidden"

@@ -18,6 +18,7 @@ type parser struct {
 	at     int
 	depth  int
 	labels map[string]string
+	keys   []string // the labels that the selector looks at
 }
 
 type token struct {
@@ -134,6 +135,9 @@ func (p *parser) atom() (bool, error) {
 				return false, errSyntax
 			}
 		}
+		if name.text == "has" {
+			p.keys = append(p.keys, arg)
+		}
 		_, has := p.labels[arg]
 		switch {
 		case name.text == "all" && arg == "":
@@ -145,6 +149,7 @@ func (p *parser) atom() (bool, error) {
 		}
 		return false, errSyntax
 	}
+	p.keys = append(p.keys, name.text)
 	value, present := p.labels[name.text]
 	switch {
 	case p.is("=="), p.is("!="):
@@ -202,30 +207,37 @@ func (p *parser) set() ([]string, error) {
 	return out, nil
 }
 
-// evaluate applies a selector to labels. An empty selector selects everything.
-func evaluate(selector string, labels map[string]string) (bool, error) {
+// evaluate applies a selector to labels, and returns the labels it looked at.
+// An empty selector selects everything.
+func evaluate(selector string, labels map[string]string) (bool, []string, error) {
 	tokens, err := lex(selector)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if len(tokens) == 0 {
-		return true, nil
+		return true, nil, nil
 	}
 	p := &parser{tokens: tokens, labels: labels}
 	v, err := p.or()
 	if err == nil && p.at != len(p.tokens) {
 		err = errSyntax
 	}
-	return v, err
+	return v, p.keys, err
 }
 
 // mayMatch reports whether a selector selects the labels, or may: one that is
 // not understood, or that looks at what is not known here, counts.
 func mayMatch(selector string, labels map[string]string) bool {
-	// The labels of service accounts are not read.
-	if strings.Contains(selector, "pcsa.") {
+	v, keys, err := evaluate(selector, labels)
+	if v || err != nil {
 		return true
 	}
-	v, err := evaluate(selector, labels)
-	return v || err != nil
+	return slices.ContainsFunc(keys, func(key string) bool {
+		if _, known := labels[key]; known {
+			return false
+		}
+		// The labels of service accounts are not read, and which labels Calico
+		// makes up itself is not known beyond those that are set here.
+		return strings.HasPrefix(key, "pcsa.") || strings.Contains(key, "projectcalico.org")
+	})
 }

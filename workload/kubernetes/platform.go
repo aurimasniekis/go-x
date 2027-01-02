@@ -197,29 +197,11 @@ func (v violations) refuse(platform string) error {
 func (p *Platform) caller(ctx context.Context, what string, f func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, p.callTimeout)
 	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		returned := false
-		defer func() {
-			if r := recover(); r != nil {
-				done <- errPanicked
-			} else if !returned {
-				done <- errGoexit
-			}
-		}()
-		err := f(ctx)
-		returned = true
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			return fmt.Errorf("%w: %s: %w", ErrCaller, what, err)
-		}
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("%w: %s: %w", ErrCaller, what, ctx.Err())
+	_, _, err := apart(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, f(ctx) })
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrCaller, what, err)
 	}
+	return nil
 }
 
 func join(list []string) string { return kube.Clean(strings.Join(list, "; ")) }

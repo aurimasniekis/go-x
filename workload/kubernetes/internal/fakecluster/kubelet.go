@@ -42,12 +42,16 @@ func (w logWriter) Write(p []byte) (int, error) {
 }
 
 // later removes a Pod after a moment, as a kubelet that stops it.
-func (c *Cluster) later(path, uid string) {
+func (c *Cluster) later(path, uid string, after time.Duration) {
 	if c.closed {
 		return
 	}
 	c.running.Go(func() {
-		time.Sleep(tick)
+		select {
+		case <-time.After(after):
+		case <-c.stopping:
+			return
+		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if o := c.objects[path]; o != nil && Text(o, "metadata", "uid") == uid {
@@ -173,6 +177,15 @@ func (c *Cluster) schedule(path string, o Object, k *kubelet) (node string, ok b
 		k.addresses = ips
 	}
 	Map(stored, "spec")["nodeName"] = node
+	if c.TopologyLabels {
+		for _, key := range []string{"topology.kubernetes.io/zone", "topology.kubernetes.io/region"} {
+			if n := c.objects["/api/v1/nodes/"+node]; n != nil {
+				if v := Labels(n, "metadata", "labels")[key]; v != "" {
+					Map(Map(stored, "metadata"), "labels")[key] = v
+				}
+			}
+		}
+	}
 	var list []any
 	for _, ip := range ips {
 		list = append(list, Object{"ip": ip})

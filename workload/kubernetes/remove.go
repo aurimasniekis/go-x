@@ -20,10 +20,14 @@ type found struct {
 	spec *serviceSpec // of a Service
 }
 
-// attached is what the controller was told of a generation.
-type attached struct {
+// removal is what is known of a generation that is removed.
+type removal struct {
 	attachment Attachment
 	told       bool // Attach was called
+	grace      int  // of the workload's Pod, in seconds
+	// deleting is called before the workload's Pod is deleted, and stopped
+	// once the Pods are gone, before what restricted them is removed.
+	deleting, stopped func()
 }
 
 // expected is the name that the platform gives an object of this part, which
@@ -41,7 +45,7 @@ func (p *Platform) expected(g generation, part string, m *objectMeta) bool {
 		_, err := strconv.Atoi(n)
 		return ok && err == nil
 	case partPort:
-		return m.Name == p.prefix+"-port-"+m.Annotations[annotationPorts]
+		return m.Name == portName+m.Annotations[annotationPorts]
 	}
 	return false
 }
@@ -55,16 +59,27 @@ func (p *Platform) inventory(ctx context.Context, name string) (map[string][]fou
 	}
 	objects := map[string][]found{}
 	generations := map[string]generation{}
-	add := func(namespace, resource string, m objectMeta, spec *serviceSpec) {
+	add := func(namespace, resource string, m objectMeta) error {
 		g, ok := p.claimed(&m)
 		part := m.Labels[labelPart]
 		if !ok || name != "" && g.name != name || !p.expected(g, part, &m) {
-			return
+			return nil
+		}
+		path := p.path(namespace, resource+"/"+m.Name)
+		var spec *serviceSpec
+		if resource == "services" {
+			var s service
+			switch err := p.api.Get(ctx, path, &s); {
+			case kube.IsNotFound(err):
+				return nil
+			case err != nil:
+				return err
+			}
+			spec = &s.Spec
 		}
 		generations[g.name] = g
-		objects[g.name] = append(objects[g.name], found{
-			path: p.path(namespace, resource+"/"+m.Name), part: part, meta: m, spec: spec,
-		})
+		objects[g.name] = append(objects[g.name], found{path: path, part: part, meta: m, spec: spec})
+		return nil
 	}
 	var errs []error
 	for _, namespace := range p.allNamespaces() {
@@ -72,17 +87,16 @@ func (p *Platform) inventory(ctx context.Context, name string) (map[string][]fou
 			if resource == "services" && namespace != p.gateway.Namespace {
 				continue
 			}
-			list, err := kube.List[service](ctx, p.api, p.path(namespace, resource), selector)
+			// The metadata only: the ConfigMaps hold the injected files.
+			list, err := kube.ListMetadata[object](ctx, p.api, p.path(namespace, resource), selector)
 			if err != nil {
 				errs = append(errs, err)
 				continue
 			}
 			for i := range list {
-				var spec *serviceSpec
-				if resource == "services" {
-					spec = &list[i].Spec
+				if err := add(namespace, resource, list[i].Metadata); err != nil {
+					errs = append(errs, err)
 				}
-				add(namespace, resource, list[i].Metadata, spec)
 			}
 		}
 	}
@@ -91,10 +105,10 @@ func (p *Platform) inventory(ctx context.Context, name string) (map[string][]fou
 
 // remove removes the objects of one Prepare. g.nonce keeps it from touching
 // those of another one. known is what this process told the gateway, or nil
-// when it does not know, as in Sweep. The order keeps the workload closed at every step:
-// the gateway lets go, the Pods go, then what restricted them, and only then
-// are the ports free again.
-func (p *Platform) remove(ctx context.Context, g generation, known *attached) error {
+// when it does not know, as in Sweep. The order keeps the workload closed at
+// every step: the gateway lets go and the Pods go, neither waiting for the
+// other, then what restricted them, and only then are the ports free again.
+func (p *Platform) remove(ctx context.Context, g generation, known *removal) error {
 	objects, generations, err := p.inventory(ctx, g.name)
 	if err != nil {
 		return fmt.Errorf("kubernetes: remove %s: %w", g.name, err)
@@ -102,22 +116,33 @@ func (p *Platform) remove(ctx context.Context, g generation, known *attached) er
 	list := slices.DeleteFunc(objects[g.name], func(f found) bool { return f.meta.Labels[labelNonce] != g.nonce })
 	if known == nil {
 		// The gateway may have been told of any generation that got as far as
-		// its ports.
-		known = &attached{
+		// its ports. What is left of it runs unwatched, so it is killed.
+		known = &removal{
 			attachment: p.attachmentOf(generations[g.name], list),
 			told:       slices.ContainsFunc(list, func(f found) bool { return f.part == partService || f.part == partPort }),
+			grace:      killGrace,
 		}
 	}
-	var detached error
+	detached := make(chan error, 1)
 	if known.told {
-		detached = p.caller(ctx, "detach", func(ctx context.Context) error {
-			return p.gateway.Controller.Detach(ctx, known.attachment)
-		})
+		go func() {
+			detached <- p.caller(ctx, "detach", func(ctx context.Context) error {
+				return p.gateway.Controller.Detach(ctx, known.attachment)
+			})
+		}()
+	} else {
+		detached <- nil
 	}
-	// Pods go whatever became of the gateway.
-	errs := []error{detached, p.removePods(ctx, list, partWorkload, partControl, partPeer)}
-	if err := errors.Join(errs...); err != nil {
+	// Pods go whatever becomes of the gateway.
+	if known.deleting != nil && slices.ContainsFunc(list, func(f found) bool { return f.part == partWorkload }) {
+		known.deleting()
+	}
+	removed := p.removePods(ctx, list, known.grace, partWorkload, partControl, partPeer)
+	if err := errors.Join(<-detached, removed); err != nil {
 		return fmt.Errorf("kubernetes: remove %s: %w", g.name, err)
+	}
+	if known.stopped != nil {
+		known.stopped()
 	}
 	rules := Rules{
 		Name: g.name, Namespace: p.namespaces.Workload, Labels: p.labels(g, partWorkload),
@@ -127,6 +152,7 @@ func (p *Platform) remove(ctx context.Context, g generation, known *attached) er
 		return fmt.Errorf("kubernetes: remove the policies of %s: %w", g.name, err)
 	}
 	// Anchors go last: they are how a later Sweep finds what is left.
+	var errs []error
 	for _, part := range []string{partFiles, partService, partPort, partAnchor} {
 		for i := range list {
 			f := &list[i]
@@ -146,14 +172,18 @@ func (p *Platform) remove(ctx context.Context, g generation, known *attached) er
 
 // removePods deletes the Pods of the parts and waits until they are gone, so
 // that nothing of theirs still runs when their policies and ports go.
-func (p *Platform) removePods(ctx context.Context, list []found, parts ...string) error {
+func (p *Platform) removePods(ctx context.Context, list []found, workloadGrace int, parts ...string) error {
 	var pods []found
-	for i := range list {
-		f := &list[i]
-		if slices.Contains(parts, f.part) && strings.Contains(f.path, "/pods/") {
+	// The workload first, so that no error of another Pod leaves it running.
+	for _, part := range parts {
+		for i := range list {
+			f := &list[i]
+			if f.part != part || !strings.Contains(f.path, "/pods/") {
+				continue
+			}
 			grace := 0
 			if f.part == partWorkload {
-				grace = max(1, int(p.stopTimeout.Seconds()))
+				grace = workloadGrace
 			}
 			if err := p.api.Delete(ctx, f.path, f.meta.UID, grace); err != nil && !kube.IsConflict(err) {
 				return err
@@ -191,7 +221,7 @@ func (p *Platform) removeProbes(ctx context.Context, g generation) error {
 		return fmt.Errorf("kubernetes: remove the probes: %w", err)
 	}
 	list := slices.DeleteFunc(objects[g.name], func(f found) bool { return f.meta.Labels[labelNonce] != g.nonce })
-	if err := p.removePods(ctx, list, partControl, partPeer); err != nil {
+	if err := p.removePods(ctx, list, 0, partControl, partPeer); err != nil {
 		return fmt.Errorf("kubernetes: remove the probes: %w", err)
 	}
 	return nil

@@ -323,7 +323,7 @@ func containerFields() []string {
 var errChangedPod = errors.New("the Pod is not as it was created")
 
 // samePod compares the Pod as the server has it with what was asked for.
-func samePod(raw json.RawMessage, want pod) error {
+func samePod(raw json.RawMessage, want pod, added map[string]string) error {
 	var loose struct {
 		Spec map[string]json.RawMessage `json:"spec"`
 	}
@@ -352,7 +352,9 @@ func samePod(raw json.RawMessage, want pod) error {
 			}
 		}
 	}
-	if !maps.Equal(got.Metadata.Labels, want.Metadata.Labels) {
+	labels := maps.Clone(want.Metadata.Labels)
+	maps.Copy(labels, added)
+	if !maps.Equal(got.Metadata.Labels, labels) {
 		return changed("labels")
 	}
 	g, w := got.Spec, want.Spec

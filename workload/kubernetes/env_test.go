@@ -125,6 +125,12 @@ const testPoll = 20 * time.Millisecond
 // platformOn builds a platform as a program would after it started.
 func platformOn(tb testing.TB, c *fakecluster.Cluster, gw kubernetes.Controller, n kubernetes.Network, opts ...kubernetes.Option) *kubernetes.Platform {
 	tb.Helper()
+	return platformAt(tb, api(c), gw, n, opts...)
+}
+
+// platformAt is platformOn for another way to the API server.
+func platformAt(tb testing.TB, to kubernetes.API, gw kubernetes.Controller, n kubernetes.Network, opts ...kubernetes.Option) *kubernetes.Platform {
+	tb.Helper()
 	all := append([]kubernetes.Option{
 		// Generous, for a slow and loaded runner: a check that takes longer
 		// than "lost after" breaks the workload.
@@ -137,7 +143,7 @@ func platformOn(tb testing.TB, c *fakecluster.Cluster, gw kubernetes.Controller,
 		kubernetes.WithGatewayIngress(),
 		kubernetes.WithNodeCanary(5111),
 	}, opts...)
-	p, err := kubernetes.New(api(c), kubernetes.Gateway{
+	p, err := kubernetes.New(to, kubernetes.Gateway{
 		Namespace: "gw", Selector: map[string]string{"app": "gateway"},
 		FirstPort: firstPort, LastPort: lastPort, ClosedPort: 9999, Controller: gw,
 	}, kubernetes.Namespaces{Workload: "work", Control: "ctl"}, n, "example.com/podgate:v1", all...)
