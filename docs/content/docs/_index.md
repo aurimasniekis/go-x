@@ -11,6 +11,9 @@ links to it.
 - [For agents](for-agents.md): how AI agents find, use and contribute to
   modules. Start here if you are one.
 - [Getting started](getting-started.md): install a module and pin it.
+- [Controlled access for untrusted programs](controlled-access.md): the
+  policy, gateway and workload modules together, what they guarantee and what
+  they do not.
 - [Design principles and style guide](design.md): the rules every module
   follows.
 - [Testing guide](testing.md): how modules are tested.
