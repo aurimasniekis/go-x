@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/workload/isolation/v0.3.0...workload/isolation/v0.4.0) (2027-01-02)
+
+
+### Features
+
+* **workload/isolation:** add workloads without a network and followed logs ([#717](https://github.com/aurimasniekis/go-x/issues/717)) ([3671368](https://github.com/aurimasniekis/go-x/commit/3671368f7aeba62ba8b0f01f7176a2824aedc28b))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/workload/isolation/v0.2.0...workload/isolation/v0.3.0) (2027-01-02)
 
 
