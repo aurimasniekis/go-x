@@ -1033,7 +1033,8 @@ func (e *env) conformanceFixture(t *testing.T) isolationtest.Fixture {
 		}
 	}
 	foreign, target := e.foreignImage(t)
-	launch := e.launch("conformance", image, "sleep", "600")
+	// It runs until it is told to end.
+	launch := e.launch("conformance", image, "sh", "-c", "while [ ! -e /tmp/exit ]; do sleep 0.1; done")
 	return isolationtest.Fixture{
 		Platform: create(),
 		Launch:   launch,
@@ -1081,6 +1082,46 @@ func (e *env) conformanceFixture(t *testing.T) isolationtest.Fixture {
 				Restore: func(context.Context, isolation.Launch) error { e.proxy.disconnect(false); return nil },
 			},
 		},
+		NoNetworkChanges: []isolationtest.Change{
+			{Name: "a network attached to the holder", Apply: func(_ context.Context, l isolation.Launch) error {
+				return attachToNone(e.proxy.server.URL, e.find(t, "holder", l.ID, l.Generation))
+			}},
+			{Name: "the holder killed", Apply: kill("holder")},
+			{
+				Name: "the engine gone", Unreachable: true,
+				Apply:   func(context.Context, isolation.Launch) error { e.proxy.disconnect(true); return nil },
+				Restore: func(context.Context, isolation.Launch) error { e.proxy.disconnect(false); return nil },
+			},
+		},
+		WayOut: func(_ context.Context, l isolation.Launch) (bool, error) {
+			out := false
+			for _, role := range []string{"holder", "workload"} {
+				ref := e.find(t, role, l.ID, l.Generation)
+				if ref == "" {
+					return false, errors.New("no " + role)
+				}
+				for name := range e.inspect(t, ref).NetworkSettings.Networks {
+					out = out || name != "none"
+				}
+			}
+			return out, nil
+		},
+		Write: func(_ context.Context, l isolation.Launch, stdout, stderr string) error {
+			return e.exec(e.find(t, "workload", l.ID, l.Generation),
+				"sh", "-c", `printf %s "$1" >/proc/1/fd/1; printf %s "$2" >/proc/1/fd/2`, "write", stdout, stderr)
+		},
+		Exit: func(_ context.Context, l isolation.Launch) error {
+			ref := e.find(t, "workload", l.ID, l.Generation)
+			if err := e.exec(ref, "touch", "/tmp/exit"); err != nil {
+				return err
+			}
+			for deadline := time.Now().Add(time.Minute); e.inspect(t, ref).State.Running; time.Sleep(100 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					return errors.New("the workload did not end")
+				}
+			}
+			return nil
+		},
 		Restart: create,
 		Foreign: &isolationtest.Foreign{Image: foreign, Target: target},
 		Visible: func(_ context.Context, id string, generation int64) ([]string, error) {
@@ -1097,9 +1138,249 @@ func (e *env) conformanceFixture(t *testing.T) isolationtest.Fixture {
 	}
 }
 
-// The released contract of platforms holds on a real engine.
+// exec runs a command in a running container, which has to end with 0.
+func (e *env) exec(ref string, command ...string) error {
+	base := e.proxy.server.URL
+	var made struct{ Id string }
+	spec := map[string]any{"Cmd": command, "AttachStdout": true, "AttachStderr": true}
+	status, err := request(base, http.MethodPost, "/containers/"+ref+"/exec", nil, spec, &made)
+	if err != nil || status != http.StatusCreated {
+		return fmt.Errorf("exec: status %d: %w", status, err)
+	}
+	var output []byte
+	status, err = request(base, http.MethodPost, "/exec/"+made.Id+"/start", nil, map[string]any{"Detach": false}, &output)
+	if err != nil || status != http.StatusOK {
+		return fmt.Errorf("exec start: status %d: %w", status, err)
+	}
+	var done struct{ ExitCode int }
+	status, err = request(base, http.MethodGet, "/exec/"+made.Id+"/json", nil, nil, &done)
+	if err != nil || status != http.StatusOK || done.ExitCode != 0 {
+		return fmt.Errorf("exec %v: status %d, exit code %d: %s: %w", command, status, done.ExitCode, demux(output), err)
+	}
+	return nil
+}
+
+// networkCall connects or disconnects a container and returns the status.
+func networkCall(base, network, action, container string) (int, error) {
+	return request(base, http.MethodPost, "/networks/"+network+"/"+action, nil,
+		map[string]string{"Container": container}, nil)
+}
+
+// attachToNone attaches a network to a container in network mode none, which
+// takes two steps.
+func attachToNone(base, container string) error {
+	for _, step := range [][2]string{{"none", "disconnect"}, {"bridge", "connect"}} {
+		status, err := networkCall(base, step[0], step[1], container)
+		if err != nil || status >= http.StatusBadRequest {
+			return fmt.Errorf("%s %s: status %d: %w", step[1], step[0], status, err)
+		}
+	}
+	return nil
+}
+
+// The released contract of platforms holds on a real engine. Every rule has to
+// be verified: a rule for an optional interface that the platform lost would
+// have no result.
 func TestIntegrationConformance(t *testing.T) {
-	isolationtest.Run(t, func(t *testing.T) isolationtest.Fixture { return newEnv(t).conformanceFixture(t) })
+	verified := map[isolationtest.Rule]bool{}
+	for _, r := range isolationtest.Check(t, func(t *testing.T) isolationtest.Fixture {
+		return newEnv(t).conformanceFixture(t)
+	}) {
+		if r.Status() != isolationtest.Verified {
+			t.Error(r.String())
+		}
+		verified[r.Rule] = true
+	}
+	for _, rule := range isolationtest.Rules() {
+		if !verified[rule] {
+			t.Errorf("no result for rule %s", rule)
+		}
+	}
+}
+
+// offline is a launch without what needs a network, with the zero Profile.
+func offline(l isolation.Launch) isolation.Launch {
+	l.DNS, l.GatewayToken, l.Profile = false, nil, isolation.Profile{}
+	return l
+}
+
+// noNetworkAttack runs a workload without a network that tries the targets,
+// which an ordinary container reaches, and requires that every one is denied.
+func (e *env) noNetworkAttack(t *testing.T, p *docker.Platform, id string, targets []string) {
+	t.Helper()
+	control := e.container(t, "bridge", "attack", targets...).wait(t, "DONE")
+	for _, target := range targets {
+		if !strings.Contains(control, "GOT "+target) {
+			t.Errorf("control: %s is not reached: %s", target, control)
+		}
+	}
+	unique := e.prefix + "." + id + ".unique.test"
+	in, err := p.PrepareNoNetwork(t.Context(),
+		offline(e.attackLaunch(t, id, "attack", append(slices.Clone(targets), "name:"+unique))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = in.Close(context.Background()) })
+	report := in.Report()
+	if !report.NoNetwork || len(report.Waivers) != 0 {
+		t.Errorf("report: %+v", report)
+	}
+	if err := in.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	code, err := in.Wait(t.Context())
+	var out bytes.Buffer
+	err = errors.Join(err, in.Logs(t.Context(), &out, &out))
+	t.Log(out.String())
+	if err != nil || code != 0 || !strings.Contains(out.String(), "DONE") {
+		t.Fatalf("the attack did not run: exit code %d: %v", code, err)
+	}
+	denied := []string{"raw-ipv4", "raw-ipv6", "packet", "vsock", "new-namespace", "new-link", "io_uring"}
+	for _, what := range append(denied, targets...) {
+		if !strings.Contains(out.String(), "DENIED "+what) {
+			t.Errorf("%s was not denied", what)
+		}
+	}
+	if e.gateway.asked(unique) != 0 {
+		t.Error("the gateway was asked for a name")
+	}
+}
+
+// A workload without a network reaches no address of the host, not the
+// gateway, no neighbor and no metadata address, and is broken by a network
+// attached to it. The metadata address is tried where the engine can have it
+// apart from its host; the test with an engine of its own always does.
+func TestIntegrationNoNetwork(t *testing.T) {
+	e := newEnv(t)
+	p := e.platform(t)
+	report, err := p.ValidateNoNetwork(t.Context(), isolation.Profile{})
+	for _, f := range report.Findings {
+		t.Log(f.Guarantee, f.Level, f.Evidence, f.Probes, f.Detail)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host := newHostListener(t)
+	targets := targetsFor(host.port, append(hostAddresses(t), e.bridgeIP)...)
+	// An ordinary container does not reach every address of every host, such
+	// as one of another bridge; those are tried without a control below.
+	reachable := e.container(t, "bridge", "attack", targets...).wait(t, "DONE")
+	var controlled, others []string
+	for _, target := range targets {
+		if strings.Contains(reachable, "GOT "+target) {
+			controlled = append(controlled, target)
+		} else {
+			others = append(others, target)
+		}
+	}
+	for _, want := range targetsFor(host.port, e.hostIP) {
+		if !slices.Contains(controlled, want) {
+			t.Errorf("control: %s is not reached: %s", want, reachable)
+		}
+	}
+	controlled = append(controlled, "tcp:"+e.gateway.address.String())
+	neighbor := e.container(t, "bridge", "listen")
+	neighbor.wait(t, "LISTENING")
+	controlled = append(controlled, targetsFor(9000, e.addresses(t, neighbor.name)[0])...)
+	if e.rootless {
+		network, ok := e.network(t, "metadata", map[string]any{"IPAM": map[string]any{"Config": []any{
+			map[string]string{"Subnet": "169.254.169.0/24", "Gateway": "169.254.169.254"},
+		}}})
+		if ok {
+			// The engine's host side of this network has the metadata address.
+			server := e.container(t, network, "listen")
+			server.wait(t, "LISTENING")
+			controlled = append(controlled, targetsFor(9000, e.addresses(t, server.name)...)...)
+		}
+	}
+	e.noNetworkAttack(t, p, "offline", controlled)
+	if len(others) > 0 {
+		_, out := runOffline(t, p, offline(e.attackLaunch(t, "others", "attack", others)))
+		for _, target := range others {
+			if !strings.Contains(out, "DENIED "+target) {
+				t.Errorf("%s was not denied", target)
+			}
+		}
+	}
+
+	_, resolver := runOffline(t, p, offline(e.launch("resolver", e.alpine, "cat", "/etc/resolv.conf")))
+	var servers []string
+	for line := range strings.Lines(resolver) {
+		if fields := strings.Fields(line); len(fields) > 1 && (fields[0] == "nameserver" || fields[0] == "search") {
+			servers = append(servers, fields[0]+" "+fields[1])
+		}
+	}
+	if !slices.Equal(servers, []string{"nameserver 127.0.0.1"}) {
+		t.Errorf("resolv.conf: %q", resolver)
+	}
+}
+
+// runOffline runs a workload without a network and returns what it wrote.
+func runOffline(t *testing.T, p *docker.Platform, l isolation.Launch) (int, string) {
+	t.Helper()
+	in, err := p.PrepareNoNetwork(t.Context(), l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = in.Close(context.Background()) })
+	if err := in.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	code, err := in.Wait(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := in.Logs(t.Context(), &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return code, out.String()
+}
+
+// The engine refuses to connect a network to a running workload without one,
+// but not after "none" was disconnected. The events break it, also when the
+// network is gone again before anything was read back.
+func TestIntegrationNoNetworkAttach(t *testing.T) {
+	e := newEnv(t)
+	in, err := e.platform(t, docker.WithCheckInterval(time.Hour)).PrepareNoNetwork(t.Context(),
+		offline(e.launch("attach", e.alpine, "sleep", "600")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = in.Close(context.Background()) })
+	if err := in.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	holder := e.find(t, "holder", "attach", 1)
+	status, err := networkCall(e.proxy.server.URL, "bridge", "connect", holder)
+	if err != nil || status < http.StatusBadRequest {
+		t.Errorf("a direct connect: status %d, %v; the documentation says that it is refused", status, err)
+	}
+	select {
+	case <-in.Broken():
+		t.Fatal("broken by a refused connect")
+	case <-time.After(2 * time.Second):
+	}
+	if err := attachToNone(e.proxy.server.URL, holder); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range [][2]string{{"bridge", "disconnect"}, {"none", "connect"}} {
+		if status, err := networkCall(e.proxy.server.URL, step[0], step[1], holder); err != nil || status >= http.StatusBadRequest {
+			t.Errorf("%s %s: status %d, %v", step[1], step[0], status, err)
+		}
+	}
+	select {
+	case <-in.Broken():
+	case <-time.After(time.Minute):
+		t.Fatal("not broken")
+	}
+	if _, err := in.Wait(t.Context()); !errors.Is(err, isolation.ErrBroken) {
+		t.Errorf("Wait = %v", err)
+	}
 }
 
 // startsAtOnce is how many workloads TestIntegrationManyStarts starts at a

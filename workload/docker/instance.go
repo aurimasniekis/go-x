@@ -152,7 +152,7 @@ func (in *instance) start(ctx context.Context) error {
 	if e.identity() != in.pf.engine.identity() {
 		return in.refuse(isolation.VerifiedFirst, "the engine is not the one that was checked")
 	}
-	v, err := in.p.readBack(ctx, in.box, unstarted)
+	v, _, err := in.p.readBack(ctx, in.box, unstarted)
 	if err != nil {
 		return err
 	}
@@ -187,7 +187,11 @@ func (in *instance) start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !slices.Equal(networks(holder), []string{in.box.network}) {
+	unchanged := onlyLoopback(holder)
+	if in.box.mode == viaRelay {
+		unchanged = slices.Equal(networks(holder), []string{in.box.network})
+	}
+	if !unchanged {
 		return in.refuse(isolation.FixedNetwork, "a network was attached while the workload started")
 	}
 	if err := in.brokenBy(); err != nil {
@@ -367,6 +371,25 @@ func (in *instance) kill(ctx context.Context) (int, error) {
 		return 0, &EngineError{Op: "kill", Message: "the workload still runs"}
 	}
 	return c.State.ExitCode, nil
+}
+
+// FollowLogs implements [isolation.LogFollower]: it writes the output so far
+// and then what comes, until the workload has ended. It writes at most
+// [WithLogLimit] bytes and then returns [ErrTooLarge]. The engine keeps one
+// file of [WithEngineLogSize] for the workload: what it rotated away before it
+// was read is not seen, and nothing says so. It returns [ErrState] before
+// Start and after Close.
+func (in *instance) FollowLogs(ctx context.Context, stdout, stderr io.Writer) error {
+	in.mu.Lock()
+	closed, started := in.closed, in.started
+	in.mu.Unlock()
+	switch {
+	case closed:
+		return fmt.Errorf("%w: the instance is closed", ErrState)
+	case !started:
+		return fmt.Errorf("%w: the workload has not been started", ErrState)
+	}
+	return in.p.follow(ctx, in.box.workloadID, stdout, stderr, in.p.logLimit)
 }
 
 // Logs writes what the workload has written so far.

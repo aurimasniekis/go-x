@@ -12,6 +12,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-x/workload/bootstrap"
@@ -27,8 +28,8 @@ func invalid(format string, args ...any) error {
 }
 
 // checkLaunch checks what can be checked before the engine is asked, and
-// returns the ports.
-func (p *Platform) checkLaunch(l isolation.Launch) ([]uint16, error) {
+// returns the ports of a workload that has a network.
+func (p *Platform) checkLaunch(l isolation.Launch, mode netMode) ([]uint16, error) {
 	if l.ID == "" || len(l.ID) > 256 || strings.ContainsRune(l.ID, 0) || l.Generation < 0 {
 		return nil, invalid("the ID has to be 1 to 256 bytes and the generation not negative")
 	}
@@ -62,6 +63,15 @@ func (p *Platform) checkLaunch(l isolation.Launch) ([]uint16, error) {
 			return nil, invalid("injection %q is copied into a root that is read-only", in.Path)
 		}
 		seen[in.Path] = true
+	}
+	if l.Ports != nil && len(l.Ports) == 0 {
+		return nil, invalid("an empty list of ports: leave it nil for 80 and 443, or use PrepareNoNetwork")
+	}
+	if mode == noNetwork {
+		if len(l.Ports) > 0 || l.DNS || l.Subnet != (netip.Prefix{}) || l.GatewayToken != nil {
+			return nil, invalid("a workload without a network has no ports, DNS, subnet or gateway token")
+		}
+		return nil, nil
 	}
 	ports := slices.Clone(l.Ports)
 	if len(ports) == 0 {
@@ -119,6 +129,23 @@ func (p *Platform) plan(ctx context.Context, l isolation.Launch, ports []uint16)
 	}, nil
 }
 
+// PrepareNoNetwork is [Platform.Prepare] for a workload without a network: it
+// reaches nothing, not even the gateway, which need not run. It creates a
+// holder in network mode none, a volume if something is mounted, and the
+// workload's container in the holder's namespace; no network, no relay and no
+// token. It reads them back and probes from the holder's namespace.
+//
+// It returns the errors that Prepare does, without those of the token.
+// [ErrInvalidLaunch] also reports a launch with Ports, DNS, Subnet or
+// GatewayToken. The report of the instance has NoNetwork set, no finding of the
+// gateway, and needs no waiver of network.no_host.
+//
+// The engine does not refuse to attach a network to such a workload: see
+// [Platform.ValidateNoNetwork].
+func (p *Platform) PrepareNoNetwork(ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+	return p.prepareIn(ctx, l, noNetwork)
+}
+
 // Prepare creates the network, the relay, the holder and the container of a
 // workload, reads them back and probes from the workload's own network
 // namespace, which the container has no process in yet. It waits until the
@@ -134,10 +161,15 @@ func (p *Platform) plan(ctx context.Context, l isolation.Launch, ports []uint16)
 // body that they give, beyond ctx and the call timeout; a panic of theirs is
 // an error.
 func (p *Platform) Prepare(ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+	return p.prepareIn(ctx, l, viaRelay)
+}
+
+// prepareIn is Prepare in the mode of the method that was called.
+func (p *Platform) prepareIn(ctx context.Context, l isolation.Launch, mode netMode) (isolation.Instance, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("docker: prepare: %w", err)
 	}
-	ports, err := p.checkLaunch(l)
+	ports, err := p.checkLaunch(l, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +188,7 @@ func (p *Platform) Prepare(ctx context.Context, l isolation.Launch) (isolation.I
 			p.release(key)
 		}
 	}()
-	in, err := p.prepare(ctx, l, ports, key)
+	in, err := p.prepare(ctx, l, mode, ports, key)
 	if err != nil {
 		return nil, err
 	}
@@ -170,8 +202,10 @@ func (p *Platform) release(key workload) {
 	delete(p.taken, key)
 }
 
-func (p *Platform) prepare(ctx context.Context, l isolation.Launch, ports []uint16, key workload) (_ *instance, err error) {
-	pf, err := p.preflight(ctx, true)
+func (p *Platform) prepare(
+	ctx context.Context, l isolation.Launch, mode netMode, ports []uint16, key workload,
+) (_ *instance, err error) {
+	pf, err := p.preflight(ctx, mode, true)
 	if err != nil {
 		return nil, err
 	}
@@ -193,12 +227,15 @@ func (p *Platform) prepare(ctx context.Context, l isolation.Launch, ports []uint
 	if err != nil {
 		return nil, err
 	}
-	token, expires, err := p.token(ctx, l.GatewayToken)
-	if err != nil {
-		return nil, err
+	var token []byte
+	var expires time.Time
+	if mode == viaRelay {
+		if token, expires, err = p.token(ctx, l.GatewayToken); err != nil {
+			return nil, err
+		}
 	}
 
-	s := &sandbox{set: set}
+	s := &sandbox{set: set, mode: mode}
 	in := newInstance(p, key, s, pf, ports) //nolint:contextcheck // the instance outlives the context of Prepare
 	// What this call made is removed unless it returns the instance; it does
 	// not depend on err, which a panic leaves unset.
@@ -219,7 +256,7 @@ func (p *Platform) prepare(ctx context.Context, l isolation.Launch, ports []uint
 	if err != nil {
 		return nil, err
 	}
-	if !l.DNS {
+	if mode == viaRelay && !l.DNS {
 		if err := p.withoutDNS(ctx, s, ports); err != nil {
 			return nil, err
 		}
@@ -233,7 +270,7 @@ func (p *Platform) prepare(ctx context.Context, l isolation.Launch, ports []uint
 	if err := in.watch(); err != nil {
 		return nil, err
 	}
-	v, err := p.readBack(ctx, s, unstarted)
+	v, offline, err := p.readBack(ctx, s, unstarted)
 	if err != nil {
 		return nil, err
 	}
@@ -241,12 +278,13 @@ func (p *Platform) prepare(ctx context.Context, l isolation.Launch, ports []uint
 		return nil, err
 	}
 	f := findings{}
-	p.configured(f, pf.engine)
+	p.configured(f, pf.engine, mode)
 	f.probed(out)
 	// What the preflight disproved on this engine stays disproved, also when
 	// the profile waives it.
 	f.worsen(pf.findings)
 	in.report = p.reportOf(pf, f, l.Profile)
+	in.report.NoNetwork = offline
 	if err := p.check(in.report, f, l.Profile); err != nil {
 		return nil, fmt.Errorf("docker: prepare: %w", err)
 	}
@@ -285,16 +323,29 @@ func (p *Platform) withoutDNS(ctx context.Context, s *sandbox, ports []uint16) e
 	return p.startContainer(ctx, s.relayID)
 }
 
-// check probes from the workload's network namespace until the relay is
-// accepted, and judges the probe against the controls of the preflight.
+// check probes from the workload's network namespace and judges the probe
+// against the controls of the preflight. With a relay it probes until that is
+// accepted.
 func (in *instance) check(ctx context.Context) (probe.Output, error) {
 	shared := in.p.hardened(in.pf.limits)
 	shared.NetworkMode = "container:" + in.box.holderID
+	r := probeRun{set: in.box.set, helper: in.pf.helper, host: shared}
+	if in.box.mode == noNetwork {
+		// The targets that the preflight tried; there is nothing to wait for.
+		// The input is mounted where there is a volume for it.
+		if in.box.filesVolume != "" {
+			r.box = in.box
+		}
+		out, err := in.p.runProbe(ctx, r, probe.Input{Prohibited: in.pf.prohibited})
+		if err != nil {
+			return out, err
+		}
+		return out.Judge(in.pf.control), nil
+	}
 	input := probe.Input{
 		Required:   relayTargets(in.box.relayIP, in.ports, in.dns),
-		Prohibited: sandboxTargets(in.pf.uplinkGateway),
+		Prohibited: sandboxTargets(in.pf.hostAddress),
 	}
-	r := probeRun{set: in.box.set, helper: in.pf.helper, host: shared}
 	out, err := in.p.probeUntil(ctx, in.box, r, input, acknowledged)
 	if err != nil {
 		return out, err

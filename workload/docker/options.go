@@ -77,13 +77,17 @@ type Platform struct {
 	mu     sync.Mutex
 	taken  map[workload]bool // generations that this Platform prepares or holds
 	checks map[string]bool   // validations that run now
-	cached *preflight
-	epoch  atomic.Uint64 // raised to drop the cached preflight
+	// cached and cachedNoNetwork are the last preflight of each mode.
+	cached, cachedNoNetwork *preflight
+	epoch                   atomic.Uint64 // raised to drop the cached preflights
 
 	preflightTurn chan struct{} // one preflight at a time
 }
 
-var _ isolation.Platform = (*Platform)(nil)
+var (
+	_ isolation.NoNetworkPlatform = (*Platform)(nil)
+	_ isolation.LogFollower       = (*instance)(nil)
+)
 
 type config struct {
 	prefix    string

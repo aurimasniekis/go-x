@@ -62,7 +62,7 @@ func fakeFixture(t *testing.T) isolationtest.Fixture {
 				add("container "+c.name, c.spec.Labels)
 			}
 			for name, n := range f.networks {
-				if name != "bridge" {
+				if name != "bridge" && name != "none" {
 					add("network "+name, n.spec.Labels)
 				}
 			}
@@ -117,6 +117,61 @@ func fakeFixture(t *testing.T) isolationtest.Fixture {
 				},
 			},
 		},
+		NoNetworkChanges: []isolationtest.Change{
+			{Name: "a network attached to the holder", Apply: func(_ context.Context, l isolation.Launch) error {
+				f.locked(func() { f.attach(holderOf(l)) })
+				return nil
+			}},
+			{Name: "the holder gone", Apply: die("holder")},
+			{
+				Name: "the engine gone", Unreachable: true,
+				Apply: func(context.Context, isolation.Launch) error {
+					f.locked(func() { f.down = true })
+					f.endStreams()
+					return nil
+				},
+				Restore: func(context.Context, isolation.Launch) error {
+					f.locked(func() { f.down = false })
+					return nil
+				},
+			},
+		},
+		WayOut: func(_ context.Context, l isolation.Launch) (bool, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			holder, work := holderOf(l), f.role("workload", l.ID, l.Generation)
+			if holder == nil || work == nil {
+				return false, errors.New("no containers")
+			}
+			out := false
+			for _, c := range []*fakeContainer{holder, work} {
+				for name := range c.networks {
+					out = out || name != "none"
+				}
+			}
+			return out, nil
+		},
+		Write: func(_ context.Context, l isolation.Launch, stdout, stderr string) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			c := f.role("workload", l.ID, l.Generation)
+			if c == nil || c.status != "running" {
+				return errors.New("the workload does not run")
+			}
+			f.write(c, 1, stdout)
+			f.write(c, 2, stderr)
+			return nil
+		},
+		Exit: func(_ context.Context, l isolation.Launch) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			c := f.role("workload", l.ID, l.Generation)
+			if c == nil || c.status != "running" {
+				return errors.New("the workload does not run")
+			}
+			f.end(c, 0)
+			return nil
+		},
 		Restart: create,
 		Foreign: &isolationtest.Foreign{Image: foreignImage, Target: isolation.Target{OS: "linux", Arch: "arm64"}},
 		Visible: func(_ context.Context, id string, generation int64) ([]string, error) {
@@ -145,13 +200,42 @@ func fakeFixture(t *testing.T) isolationtest.Fixture {
 	}
 }
 
+// attach does what an engine allows for a container in network mode none: it
+// refuses a second network, but not after "none" was disconnected. With the
+// lock.
+func (f *fakeEngine) attach(holder *fakeContainer) {
+	delete(holder.networks, "none")
+	f.emit("network", "disconnect", "none-id", map[string]string{"container": holder.id})
+	f.connect("bridge", holder, "172.17.0.9")
+}
+
+// detach undoes attach. With the lock.
+func (f *fakeEngine) detach(holder *fakeContainer) {
+	delete(holder.networks, "bridge")
+	f.emit("network", "disconnect", "bridge-id", map[string]string{"container": holder.id})
+	f.connect("none", holder, "")
+}
+
 // The released contract of platforms holds, against the fake engine.
 func TestConformance(t *testing.T) {
 	t.Parallel()
-	results := isolationtest.Check(t, fakeFixture)
+	requireAll(t, isolationtest.Check(t, fakeFixture))
+}
+
+// requireAll requires a verified result for every rule: a rule for an optional
+// interface that the platform lost would have none.
+func requireAll(t *testing.T, results []isolationtest.Result) {
+	t.Helper()
+	verified := map[isolationtest.Rule]bool{}
 	for _, r := range results {
 		if r.Status() != isolationtest.Verified {
 			t.Error(r.String())
+		}
+		verified[r.Rule] = true
+	}
+	for _, rule := range isolationtest.Rules() {
+		if !verified[rule] {
+			t.Errorf("no result for rule %s", rule)
 		}
 	}
 }

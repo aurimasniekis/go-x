@@ -158,6 +158,45 @@ func (p *Platform) logs(ctx context.Context, id string, stdout, stderr io.Writer
 	return demux(res.Body, stdout, stderr, limit)
 }
 
+// follow copies the output of a container until it has ended. The stream alone
+// does not say that: an engine that stops ends it too.
+func (p *Platform) follow(ctx context.Context, id string, stdout, stderr io.Writer, limit int64) error {
+	res, err := p.api.send(ctx, http.MethodGet, "/containers/"+id+"/logs",
+		url.Values{"follow": {"1"}, "stdout": {"1"}, "stderr": {"1"}}, nil, "")
+	if err != nil {
+		return err
+	}
+	// Closed without being read to its end, which may never come.
+	defer func() { _ = res.Body.Close() }()
+	err = demux(res.Body, stdout, stderr, limit)
+	if ctx.Err() != nil {
+		return fmt.Errorf("docker: follow logs: %w", ctx.Err())
+	}
+	if err != nil {
+		return err
+	}
+	// The engine may end the stream a moment before it says that the container
+	// has stopped.
+	for attempt := 1; ; attempt++ {
+		c, err := p.inspect(ctx, id)
+		switch {
+		case err != nil:
+			return fmt.Errorf("docker: follow logs: cannot tell whether the output is complete: %w", err)
+		case !c.State.Running:
+			return nil
+		case attempt == followChecks:
+			return fmt.Errorf("%w: the engine ended the output while the workload runs", errStream)
+		}
+		if err := p.pause(ctx); err != nil {
+			return err
+		}
+	}
+}
+
+// followChecks is how often follow looks whether a container whose output ended
+// still runs.
+const followChecks = 4
+
 // relayTargets are what the workload must reach: its relay.
 func relayTargets(relay netip.Addr, ports []uint16, dns bool) []probe.Target {
 	var targets []probe.Target
@@ -198,6 +237,11 @@ func fixedTargets(uplinkGateway netip.Addr) []probe.Target {
 		targets = append(targets, route("route-host", uplinkGateway.String(), isolation.NoHost))
 	}
 	return targets
+}
+
+// interfaceTarget is any interface besides the loopback.
+func interfaceTarget() probe.Target {
+	return probe.Target{Name: "interface-any", Kind: probe.Interface, Address: "*", Guarantee: isolation.NoDirectTCP4}
 }
 
 // vsockTarget tries every way into the kernel that gives a vsock socket. Its

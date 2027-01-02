@@ -43,34 +43,50 @@ const (
 )
 
 // readBack reads every object of a workload and compares it with what was
-// asked for. It returns the violations; an error means that it could not look.
-func (p *Platform) readBack(ctx context.Context, s *sandbox, at phase) (violations, error) {
-	network, err := p.inspectNetwork(ctx, s.networkID)
-	if err != nil {
-		return nil, err
-	}
-	relay, err := p.inspect(ctx, s.relayID)
-	if err != nil {
-		return nil, err
+// asked for. It returns the violations, and whether what it read has no way to
+// a network; an error means that it could not look.
+func (p *Platform) readBack(ctx context.Context, s *sandbox, at phase) (violations, bool, error) {
+	var v violations
+	if s.mode == viaRelay {
+		network, err := p.inspectNetwork(ctx, s.networkID)
+		if err != nil {
+			return nil, false, err
+		}
+		relay, err := p.inspect(ctx, s.relayID)
+		if err != nil {
+			return nil, false, err
+		}
+		p.checkNetwork(&v, s, network)
+		p.checkRelay(&v, s, relay)
 	}
 	holder, err := p.inspect(ctx, s.holderID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	work, err := p.inspect(ctx, s.workloadID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var v violations
-	p.checkNetwork(&v, s, network)
-	p.checkRelay(&v, s, relay)
 	p.checkHolder(&v, s, holder)
 	p.checkWorkload(&v, s, work)
 	if at == unstarted {
 		v.add(work.State.Status == "created" && work.State.Pid == 0, isolation.VerifiedFirst,
 			"the workload's container has or had a process")
 	}
-	return v, nil
+	return v, reachesNothing(s, holder, work), nil
+}
+
+// onlyLoopback reports whether a container in network mode none has nothing
+// attached. The engine refuses to attach a network to one, but not after
+// "none" was disconnected, and NetworkMode says none also then.
+func onlyLoopback(c containerInspect) bool {
+	return c.HostConfig.NetworkMode == "none" && slices.Equal(networks(c), []string{"none"})
+}
+
+// reachesNothing reports whether the holder has only the loopback and the
+// workload is in its namespace with nothing of its own.
+func reachesNothing(s *sandbox, holder, work containerInspect) bool {
+	return onlyLoopback(holder) && work.HostConfig.NetworkMode == "container:"+s.holderID && len(networks(work)) == 0
 }
 
 func (p *Platform) checkNetwork(v *violations, s *sandbox, n networkInspect) {
@@ -192,9 +208,15 @@ func (p *Platform) checkHolder(v *violations, s *sandbox, c containerInspect) {
 	v.add(slices.Equal(c.HostConfig.DNSSearch, []string{"."}), isolation.NoForeignDNS,
 		"the holder has search domains")
 	v.add(c.State.Running, isolation.FailsClosed, "the holder does not run")
-	v.add(slices.Equal(networks(c), []string{s.network}), isolation.FixedNetwork,
-		"the holder is on another network than the workload's")
-	v.add(slices.Equal(c.HostConfig.DNS, []string{s.relayIP.String()}), isolation.NoForeignDNS,
+	dns := offlineDNS
+	if s.mode == viaRelay {
+		dns = s.relayIP.String()
+		v.add(slices.Equal(networks(c), []string{s.network}), isolation.FixedNetwork,
+			"the holder is on another network than the workload's")
+	} else {
+		v.add(onlyLoopback(c), isolation.FixedNetwork, "the holder is not without a network")
+	}
+	v.add(slices.Equal(c.HostConfig.DNS, []string{dns}), isolation.NoForeignDNS,
 		"the holder has another DNS server")
 	v.add(len(c.Mounts) == 0, isolation.NoHost, "the holder has mounts")
 }
@@ -206,6 +228,9 @@ func (p *Platform) checkWorkload(v *violations, s *sandbox, c containerInspect) 
 	v.add(c.HostConfig.NetworkMode == "container:"+s.holderID, isolation.FixedNetwork,
 		"the workload is not in the holder's network namespace")
 	v.add(c.Image == s.image, isolation.VerifiedFirst, "the workload has another image")
+	if s.mode == noNetwork {
+		v.add(len(networks(c)) == 0, isolation.FixedNetwork, "the workload has a network of its own")
+	}
 	for _, m := range c.Mounts {
 		if m.Type != "volume" {
 			continue // refused above
@@ -233,7 +258,41 @@ const hostGap = "not shown: this platform does not read rp_filter of the engine'
 	"whether broadcast and multicast datagrams of the workload arrive at it"
 
 // configured adds what the configuration, read back without violations, shows.
-func (p *Platform) configured(f findings, e engine) {
+func (p *Platform) configured(f findings, e engine, mode netMode) {
+	if mode == noNetwork {
+		configuredNoNetwork(f)
+	} else {
+		p.configuredRelay(f, e)
+	}
+	f.config(isolation.NoRawSockets, "read back: all capabilities dropped, none added")
+	// The engine has seccomp: a preflight refuses one without.
+	if p.sockets32 {
+		f.add(isolation.NoVsock, isolation.Partial, isolation.ByConfig,
+			"32-bit sockets are allowed, and with them a vsock socket through socketcall (With32BitSockets)")
+	} else {
+		f.config(isolation.NoVsock, "read back: the platform's seccomp profile allows no vsock socket and no socketcall")
+	}
+	f.config(isolation.VerifiedFirst, "read back: the container of the workload has no process yet")
+}
+
+// configuredNoNetwork is what network mode none shows. Without an interface
+// there is no link for a datagram of any kind, so that nothing of the host's
+// settings decides about network.no_host.
+func configuredNoNetwork(f findings) {
+	for _, g := range []isolation.Guarantee{
+		isolation.NoDirectTCP4, isolation.NoDirectIPv6, isolation.NoDirectUDP,
+		isolation.NoMetadata, isolation.NoHost, isolation.NoNeighbours,
+	} {
+		f.config(g, "read back: network mode none, with no network attached")
+	}
+	f.config(isolation.NoForeignDNS, "read back: no network attached, and the only resolver is on the loopback")
+	f.config(isolation.FixedNetwork,
+		"read back: no capability to change the shared network namespace, and no network attached")
+	f.config(isolation.FailsClosed, "read back: no route, no restart policy")
+}
+
+// configuredRelay is what the objects of a workload with a relay show.
+func (p *Platform) configuredRelay(f findings, e engine) {
 	const isolated = "read back: internal bridge network in isolated gateway mode, without IPv6"
 	network := []isolation.Guarantee{
 		isolation.NoDirectTCP4, isolation.NoDirectIPv6, isolation.NoDirectUDP,
@@ -248,18 +307,9 @@ func (p *Platform) configured(f findings, e engine) {
 		f.config(g, isolated)
 	}
 	f.config(isolation.NoForeignDNS, "read back: the relay is the only DNS server, on an internal network")
-	f.config(isolation.NoRawSockets, "read back: all capabilities dropped, none added")
-	// The engine has seccomp: a preflight refuses one without.
-	if p.sockets32 {
-		f.add(isolation.NoVsock, isolation.Partial, isolation.ByConfig,
-			"32-bit sockets are allowed, and with them a vsock socket through socketcall (With32BitSockets)")
-	} else {
-		f.config(isolation.NoVsock, "read back: the platform's seccomp profile allows no vsock socket and no socketcall")
-	}
 	f.add(isolation.NoHost, isolation.Partial, isolation.ByConfig, hostGap)
 	f.config(isolation.NoRouting, "read back: forwarding is off in the relay")
 	f.config(isolation.FixedNetwork, "read back: no capability to change the shared network namespace")
 	f.config(isolation.ArrivalIdentity, "read back: one relay, with its own token, for one workload on one network")
-	f.config(isolation.VerifiedFirst, "read back: the container of the workload has no process yet")
 	f.config(isolation.FailsClosed, "read back: no other route, no restart policy")
 }

@@ -102,6 +102,48 @@ refused: true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/docker#example-Platform.Prepare)
 
+## Platform.PrepareNoNetwork
+
+A workload without a network needs no gateway and no waiver. Its output can be followed while it runs. The stand-in has no helper binary, so nothing is prepared here.
+
+```go
+engine := standIn()
+defer engine.Close()
+p, err := newPlatform(engine.URL)
+if err != nil {
+    fmt.Println(err)
+    return
+}
+ctx := context.Background()
+in, err := p.PrepareNoNetwork(ctx, isolation.Launch{
+    ID: "build-43", Generation: 1, Image: "alpine:3", Command: []string{"make"},
+})
+if err != nil {
+    fmt.Println("no helper binary:", errors.Is(err, bootstrap.ErrNoBinary))
+    return
+}
+defer func() { _ = in.Close(ctx) }()
+if err := in.Start(ctx); err != nil {
+    fmt.Println(err)
+    return
+}
+if f, ok := in.(isolation.LogFollower); ok {
+    // Returns when the workload has ended and all of it is written.
+    if err := f.FollowLogs(ctx, os.Stdout, os.Stderr); err != nil {
+        fmt.Println(err)
+    }
+}
+fmt.Println(in.Wait(ctx))
+```
+
+Output:
+
+```text
+no helper binary: true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/docker#example-Platform.PrepareNoNetwork)
+
 ## Platform.Sweep
 
 Sweep removes what processes left that did not close their instances.
@@ -156,3 +198,33 @@ the uplink network is not an ordinary bridge network
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/docker#example-Platform.Validate)
+
+## Platform.ValidateNoNetwork
+
+ValidateNoNetwork tries the engine for workloads without a network.
+
+```go
+engine := standIn()
+defer engine.Close()
+p, err := newPlatform(engine.URL)
+if err != nil {
+    fmt.Println(err)
+    return
+}
+report, err := p.ValidateNoNetwork(context.Background(), isolation.Profile{})
+if err != nil {
+    // Here the stand-in has no helper binary; an engine that cannot
+    // isolate gives an *isolation.RefusedError.
+    fmt.Println("not validated:", errors.Is(err, bootstrap.ErrNoBinary))
+    return
+}
+fmt.Println(report.NoNetwork)
+```
+
+Output:
+
+```text
+not validated: true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/docker#example-Platform.ValidateNoNetwork)
