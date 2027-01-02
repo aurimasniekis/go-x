@@ -50,6 +50,11 @@ type Finding struct {
 	Evidence  []Evidence `json:"evidence"`
 	Detail    string     `json:"detail,omitempty"`
 	Remedy    string     `json:"remedy,omitempty"` // what an operator can do about it
+	// Probes names the kinds of probe targets behind the finding, as package
+	// probe spells them, such as "bound_udp". A platform that has Enforced for
+	// NoHost or NoVsock names them here, as isolationtest requires; Check does
+	// not read it.
+	Probes []string `json:"probes,omitempty"`
 }
 
 // Waiver is a guarantee that a caller has decided to do without, and why.

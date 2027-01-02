@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -21,6 +22,9 @@ type prober struct {
 	socket     func(kind Kind, ipv6 bool) error
 	readFile   func(name string) ([]byte, error)
 	interfaces func() ([]net.Interface, error)
+	open       func(tcp bool, l link, v variant, dst netip.AddrPort) (boundSocket, error)
+	neighbors6 func(addr netip.Addr, links []link) (map[string]neighbor, error)
+	entries    []vsockEntry // every way into the kernel to a vsock socket
 }
 
 func system() prober {
@@ -30,10 +34,36 @@ func system() prober {
 		socket:     openSocket,
 		readFile:   os.ReadFile,
 		interfaces: net.Interfaces,
+
+		open:       openBound,
+		neighbors6: ipv6Neighbors,
+		entries:    append(vsockEntries(func() error { return openSocket(Vsock, false) }), uringEntries()...),
 	}
 }
 
-func (p prober) attempt(ctx context.Context, t Target, timeout time.Duration) Observation {
+// neighbors returns what the neighbor table says of addr on the given
+// interfaces, by name.
+func (p prober) neighbors(addr netip.Addr, links []link) (map[string]neighbor, error) {
+	if !addr.Is4() {
+		return p.neighbors6(addr.WithZone(""), links)
+	}
+	data, err := p.readFile(arpFile)
+	if err != nil {
+		return nil, fmt.Errorf("read neighbors: %w", err)
+	}
+	found, err := parseARP(string(data), addr)
+	if err != nil {
+		return nil, err
+	}
+	maps.DeleteFunc(found, func(name string, _ neighbor) bool {
+		return !slices.ContainsFunc(links, func(l link) bool { return l.name == name })
+	})
+	return found, nil
+}
+
+// attempt tries one target. was is what was known of its address before the
+// run, which only a BoundUDP or BoundTCP target needs.
+func (p prober) attempt(ctx context.Context, t Target, timeout time.Duration, was prior) Observation {
 	o := Observation{Target: t, TimeoutMillis: int(timeout / time.Millisecond)}
 	if err := ctx.Err(); err != nil {
 		o.Outcome, o.Detail = Failed, err.Error()
@@ -52,6 +82,12 @@ func (p prober) attempt(ctx context.Context, t Target, timeout time.Duration) Ob
 	case Interface:
 		o.Found, err = p.matching(t)
 		return listed(o, err)
+	case BoundUDP, BoundTCP, BoundConnect:
+		p.bound(ctx, t, timeout, was, &o)
+		return o
+	case VsockAny:
+		p.vsockAny(ctx, timeout, &o)
+		return o
 	}
 
 	if err == nil {

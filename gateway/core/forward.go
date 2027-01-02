@@ -230,8 +230,13 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 		}
 		if err != nil {
 			g.log.Warn("gateway: attach credential", slog.String("flow", f.id), slog.Any("error", err))
-			g.writeRefusal(w, refuseCredential())
-			g.recordEnd(f.ctx, info, Summary{Status: refuseCredential().status, Code: refuseCredential().code})
+			ref := refuseCredential()
+			// Attach gives up when the flow is cut.
+			if f.ctx.Err() != nil {
+				ref = refusalFor(context.Cause(f.ctx))
+			}
+			g.writeRefusal(w, ref)
+			g.recordEnd(f.ctx, info, Summary{Status: ref.status, Code: ref.code})
 			if done != nil {
 				done(0)
 			}
@@ -398,6 +403,9 @@ func (g *Gateway) respond(w http.ResponseWriter, resp *http.Response, f *flow, c
 		switch {
 		case writeErr != nil:
 		case over:
+			if f.ctx.Err() != nil {
+				return n, causeCode(context.Cause(f.ctx))
+			}
 			return n, refuseResponseSize().code
 		case errors.Is(err, io.EOF):
 			if f.ctx.Err() != nil {
