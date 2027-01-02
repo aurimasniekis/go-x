@@ -50,10 +50,11 @@ type disposable struct {
 }
 
 // The supervisor starts the daemon again when it ends, with the flags of
-// /tmp/flags, and not while /tmp/hold exists.
+// /tmp/flags, and not while /tmp/hold exists. Saying that there is no TLS
+// spares the daemon's deliberate delay before it listens without.
 const supervisor = `while true; do
 	while [ -e /tmp/hold ]; do sleep 0.2; done
-	dockerd-entrypoint.sh $(cat /tmp/flags 2>/dev/null)
+	dockerd-entrypoint.sh --tls=false $(cat /tmp/flags 2>/dev/null)
 	sleep 0.5
 done`
 
@@ -79,7 +80,11 @@ func newDisposable(t *testing.T) *disposable {
 
 	d := &disposable{outer: outer, container: outer.prefix + "-test-engine"}
 	spec := map[string]any{
-		"Image": image, "Env": []string{"DOCKER_TLS_CERTDIR="}, "Entrypoint": []string{"sh", "-c", supervisor},
+		// The engine takes itself to be in a container and then leaves AppArmor
+		// alone, also where its host has it. Its containers have no profile, as
+		// the privileged one that it runs in has none.
+		"Image": image, "Env": []string{"DOCKER_TLS_CERTDIR=", "container=docker"},
+		"Entrypoint": []string{"sh", "-c", supervisor},
 		"HostConfig": map[string]any{
 			"Privileged": true, "NetworkMode": network,
 			"Sysctls": map[string]string{"net.ipv4.conf.all.rp_filter": "0", "net.ipv4.conf.default.rp_filter": "0"},
@@ -174,6 +179,11 @@ func TestIntegrationDisposableEngine(t *testing.T) {
 		t.Errorf("the engine has AppArmor: %v", info.SecurityOptions)
 	}
 	t.Run("vsock", func(t *testing.T) {
+		// Nothing but seccomp is at work: a container of the platform has no
+		// AppArmor profile.
+		if got := d.output(t, "none", "cat", "/proc/self/attr/current"); strings.Contains(got, "docker-default") {
+			t.Errorf("a container of this engine has the profile %q", got)
+		}
 		// The control: under Docker's own profile, on this engine, seccomp
 		// lets socketcall open the socket; at most the kernel refuses it.
 		thirtyTwo, _ := vsockPrograms(t)

@@ -72,7 +72,7 @@ The states are those of `isolation.Support`. Only what ran in CI is
 
 | Engine | State | Basis |
 | ------ | ----- | ----- |
-| Rootful Engine on Linux, 28.0.0 or newer | implemented but unverified | the integration suite passed in CI on 2027-01-01; the engine's version was not recorded |
+| Rootful Engine on Linux, 28.0.0 or newer | implemented but unverified | the integration suite ran in CI on 2027-01-02 on 28.0.4, amd64, kernel 7.0.0, systemd cgroups, AppArmor and seccomp, `rp_filter` 2; its tests with an engine of their own used 29.10.2 without AppArmor and with `rp_filter` 0 |
 | Rootless Engine on Linux, 28.0.0 or newer | implemented but unverified | the integration suite passed by hand on 29.7.2, amd64, on 2027-01-02, without the tests that need an engine of their own |
 | Engine on another machine, over TCP | implemented but unverified | the suite reaches its engine through a TCP endpoint and shares no files, but on the same machine |
 | Engine in a virtual machine (Docker Desktop and others) | experimental | never run |
