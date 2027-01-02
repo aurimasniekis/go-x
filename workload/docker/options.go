@@ -171,7 +171,8 @@ func WithMinimumVersion(v string) Option {
 // under which such a program can also open a vsock socket, which reaches the
 // host of a virtual machine; host.no_vsock is reported missing where the probe
 // creates such a socket, and partial elsewhere, and a profile has to waive it.
-// Where it is missing, [WithAcceptReached] of it is needed too. Without this option socketcall answers ENOSYS.
+// Where it is missing, [WithAcceptReached] of it is needed too. Without this
+// option socketcall answers ENOSYS.
 func With32BitSockets() Option {
 	return func(c *config) error {
 		c.sockets32 = true
