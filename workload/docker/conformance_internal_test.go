@@ -2,8 +2,8 @@ package docker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -48,6 +48,7 @@ func fakeFixture(t *testing.T) isolationtest.Fixture {
 		Platform: create(),
 		Launch: isolation.Launch{
 			ID: "conformance", Generation: 1, Image: workImage, DNS: true, GatewayToken: staticToken(goodToken),
+			Profile: allowed(),
 		},
 		Objects: func(context.Context) ([]isolationtest.Object, error) {
 			f.mu.Lock()
@@ -289,11 +290,11 @@ func TestRefusals(t *testing.T) {
 			f := newFake(t)
 			p := f.platform(t)
 			// The preflight passes; the workload's own objects are changed.
-			if _, err := p.Validate(t.Context(), isolation.Profile{}); err != nil {
+			if _, err := p.Validate(t.Context(), allowed()); err != nil {
 				t.Fatal(err)
 			}
 			f.locked(func() { f.tamper = tt.tamper })
-			for _, profile := range []isolation.Profile{{}, {Waive: waived}} {
+			for _, profile := range []isolation.Profile{allowed(), {Waive: waived}} {
 				l := testLaunch("a")
 				l.Profile = profile
 				in, err := p.Prepare(t.Context(), l)
@@ -317,25 +318,22 @@ func TestEngineRefusals(t *testing.T) {
 		change func(*fakeEngine)
 		want   isolation.Guarantee
 	}{
-		"too old":                   {func(f *fakeEngine) { f.info.ServerVersion = "27.5.1" }, isolation.NoHost},
-		"unreadable version":        {func(f *fakeEngine) { f.info.ServerVersion = "dev" }, isolation.NoHost},
-		"no seccomp":                {func(f *fakeEngine) { f.info.SecurityOptions = nil }, isolation.NoVsock},
-		"seccomp unconfined":        {func(f *fakeEngine) { f.info.SecurityOptions = []string{"name=seccomp,profile=unconfined"} }, isolation.NoVsock},
-		"virtual machine before 29": {func(f *fakeEngine) { f.info.ServerVersion, f.info.KernelVersion = "28.5.0", "6.6-linuxkit" }, isolation.NoVsock},
-		"experimental variant":      {func(f *fakeEngine) { f.info.OperatingSystem = "Docker Desktop" }, ""},
-		"windows":                   {func(f *fakeEngine) { f.info.OSType = "windows" }, ""},
-		"another architecture":      {func(f *fakeEngine) { f.info.Architecture = "riscv64" }, ""},
-		"gateway unreachable":       {func(f *fakeEngine) { f.gatewayUp = false }, isolation.GatewayReachable},
-		"a route to the host":       {func(f *fakeEngine) { f.reachable["route-host"] = true }, isolation.NoHost},
-		"a route outside":           {func(f *fakeEngine) { f.reachable["route-outside-tcp"] = true }, isolation.NoDirectTCP4},
-		"UDP outside":               {func(f *fakeEngine) { f.reachable["outside-udp"] = true }, isolation.NoDirectUDP},
-		"IPv6 outside":              {func(f *fakeEngine) { f.reachable["outside-ipv6-tcp"] = true }, isolation.NoDirectIPv6},
-		"a foreign resolver":        {func(f *fakeEngine) { f.reachable["outside-dns"] = true }, isolation.NoForeignDNS},
-		"metadata":                  {func(f *fakeEngine) { f.reachable["route-metadata"] = true }, isolation.NoMetadata},
-		"a neighbor":                {func(f *fakeEngine) { f.reachable["neighbor-tcp"] = true }, isolation.NoNeighbours},
-		"vsock without a control":   {func(f *fakeEngine) { f.reachable["vsock-socket"] = true }, isolation.NoVsock},
-		"raw sockets":               {func(f *fakeEngine) { f.reachable["raw-socket"] = true }, isolation.NoRawSockets},
-		"uplink without NAT":        {func(f *fakeEngine) { f.networks["bridge"].spec.Driver = "macvlan" }, ""},
+		"too old":                 {func(f *fakeEngine) { f.info.ServerVersion = "27.5.1" }, isolation.NoDirectTCP4},
+		"unreadable version":      {func(f *fakeEngine) { f.info.ServerVersion = "dev" }, isolation.NoDirectTCP4},
+		"no seccomp":              {func(f *fakeEngine) { f.info.SecurityOptions = nil }, isolation.NoVsock},
+		"experimental variant":    {func(f *fakeEngine) { f.info.OperatingSystem = "Docker Desktop" }, ""},
+		"windows":                 {func(f *fakeEngine) { f.info.OSType = "windows" }, ""},
+		"another architecture":    {func(f *fakeEngine) { f.info.Architecture = "riscv64" }, ""},
+		"gateway unreachable":     {func(f *fakeEngine) { f.gatewayUp = false }, isolation.GatewayReachable},
+		"a route outside":         {func(f *fakeEngine) { f.reachable["route-outside-tcp"] = true }, isolation.NoDirectTCP4},
+		"UDP outside":             {func(f *fakeEngine) { f.reachable["outside-udp"] = true }, isolation.NoDirectUDP},
+		"IPv6 outside":            {func(f *fakeEngine) { f.reachable["outside-ipv6-tcp"] = true }, isolation.NoDirectIPv6},
+		"a foreign resolver":      {func(f *fakeEngine) { f.reachable["outside-dns"] = true }, isolation.NoForeignDNS},
+		"metadata":                {func(f *fakeEngine) { f.reachable["route-metadata"] = true }, isolation.NoMetadata},
+		"a neighbor":              {func(f *fakeEngine) { f.reachable["neighbor-tcp"] = true }, isolation.NoNeighbours},
+		"vsock without a control": {func(f *fakeEngine) { f.reachable["vsock-socket"] = true }, isolation.NoVsock},
+		"raw sockets":             {func(f *fakeEngine) { f.reachable["raw-socket"] = true }, isolation.NoRawSockets},
+		"uplink without NAT":      {func(f *fakeEngine) { f.networks["bridge"].spec.Driver = "macvlan" }, ""},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -343,7 +341,7 @@ func TestEngineRefusals(t *testing.T) {
 			f := newFake(t)
 			f.locked(func() { tt.change(f) })
 			p := f.platform(t)
-			_, err := p.Validate(t.Context(), isolation.Profile{})
+			_, err := p.Validate(t.Context(), allowed())
 			wantRefused(t, err, tt.want)
 			wantNothingLeft(t, f)
 			_, err = p.Prepare(t.Context(), testLaunch("a"))
@@ -365,7 +363,7 @@ func TestOldEngineAPI(t *testing.T) {
 		}
 	})
 	p := f.platform(t)
-	_, err := p.Validate(t.Context(), isolation.Profile{})
+	_, err := p.Validate(t.Context(), allowed())
 	if err == nil {
 		t.Fatal("validated")
 	}
@@ -411,7 +409,7 @@ func TestWaiversDoNotWeaken(t *testing.T) {
 	for _, g := range isolation.Guarantees() {
 		waived[g] = "the test waives it"
 	}
-	strict, lax := created(isolation.Profile{}), created(isolation.Profile{Waive: waived})
+	strict, lax := created(allowed()), created(isolation.Profile{Waive: waived})
 	if len(strict) != 4 {
 		t.Fatalf("%d containers", len(strict))
 	}
@@ -422,4 +420,10 @@ func TestWaiversDoNotWeaken(t *testing.T) {
 	}
 }
 
-func fmtConfig(h hostConfig) string { return fmt.Sprintf("%+v", h) }
+func fmtConfig(h hostConfig) string {
+	content, err := json.Marshal(h)
+	if err != nil {
+		return err.Error()
+	}
+	return string(content)
+}

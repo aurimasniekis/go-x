@@ -44,16 +44,20 @@ type Gateway struct {
 
 // The defaults of the options.
 const (
-	DefaultNamePrefix       = "gox"
-	DefaultUplinkNetwork    = "bridge"
-	DefaultMinimumVersion   = "28.0.0"
-	DefaultMinimumVMVersion = "29.8.0"
-	DefaultPreflightTTL     = 10 * time.Minute
-	DefaultCheckInterval    = 10 * time.Second
-	DefaultReadyTimeout     = 30 * time.Second
-	DefaultCallTimeout      = time.Minute
-	DefaultLogLimit         = 16 << 20
+	DefaultNamePrefix     = "gox"
+	DefaultUplinkNetwork  = "bridge"
+	DefaultMinimumVersion = "28.0.0"
+	DefaultPreflightTTL   = 10 * time.Minute
+	DefaultCheckInterval  = 10 * time.Second
+	DefaultReadyTimeout   = 30 * time.Second
+	DefaultCallTimeout    = time.Minute
+	DefaultLogLimit       = 16 << 20
+	DefaultLogSize        = 16 << 20
+	DefaultProcessLimit   = 4096
 )
+
+// minimumMemory is the least that the engine takes as a memory limit.
+const minimumMemory = 6 << 20
 
 // DefaultSubnetPool returns 10.213.0.0/16, the default of [WithSubnetPool].
 func DefaultSubnetPool() netip.Prefix {
@@ -66,6 +70,7 @@ type Platform struct {
 	gateway  Gateway
 	binaries bootstrap.BinaryProvider
 	config
+	seccomp string // the profile of every container of a workload
 
 	mu     sync.Mutex
 	taken  map[workload]bool // generations that this Platform prepares or holds
@@ -82,7 +87,11 @@ type config struct {
 	uplink       string
 	pool         netip.Prefix
 	minimum      version
-	minimumVM    version
+	sockets32    bool
+	processes    int64
+	processesSet bool
+	memory       int64
+	logSize      int64
 	preflightTTL time.Duration
 	interval     time.Duration
 	readyTimeout time.Duration
@@ -151,18 +160,60 @@ func WithMinimumVersion(v string) Option {
 	}
 }
 
-// WithMinimumVMVersion sets the oldest engine that gives host.no_vsock in
-// full when the engine runs in a virtual machine of Docker Desktop or WSL.
-// Default "29.8.0". Raise it, or set it for [WithMinimumVersion], when your
-// Linux engine runs in a virtual machine whose host listens on vsock: the
-// package cannot see that.
-func WithMinimumVMVersion(v string) Option {
+// With32BitSockets lets 32-bit x86 programs that ask for sockets through the
+// socketcall system call run with a network: Go programs built for 386, older
+// i386 C libraries, Wine. The seccomp profile then is Docker's default one,
+// under which such a program can also open a vsock socket, which reaches the
+// host of a virtual machine; host.no_vsock is reported partial, and a profile
+// has to waive it. Without this option socketcall answers ENOSYS.
+func With32BitSockets() Option {
 	return func(c *config) error {
-		parsed, ok := parseVersion(v)
-		if !ok {
-			return fmt.Errorf("%w: version %q", ErrInvalidOption, clean(v))
+		c.sockets32 = true
+		return nil
+	}
+}
+
+// WithProcessLimit bounds the processes and threads of each container of a
+// workload, so that a fork bomb does not fill the process table of the
+// engine's host. 0 sets no limit. Default [DefaultProcessLimit], which is left
+// out, with a warning to the logger, on an engine that cannot limit processes,
+// such as a rootless one without cgroups; a limit that is set with this option
+// is refused there.
+func WithProcessLimit(n int64) Option {
+	return func(c *config) error {
+		if n < 0 {
+			return fmt.Errorf("%w: process limit must not be negative", ErrInvalidOption)
 		}
-		c.minimumVM = parsed
+		c.processes, c.processesSet = n, true
+		return nil
+	}
+}
+
+// WithMemoryLimit bounds the memory of the workload's container, without swap
+// where the engine can limit swap, so that the workload cannot use up the
+// memory of the engine's host. At least 6 MiB; an engine that cannot limit
+// memory is refused. Default: no limit.
+func WithMemoryLimit(bytes int64) Option {
+	return func(c *config) error {
+		if bytes < minimumMemory {
+			return fmt.Errorf("%w: memory limit must be at least %d bytes", ErrInvalidOption, minimumMemory)
+		}
+		c.memory = bytes
+		return nil
+	}
+}
+
+// WithLogSize bounds the output that the engine keeps for each container, so
+// that endless output does not fill the disk of the engine's host; older
+// output is dropped. The platform always sets the json-file log driver, so the
+// engine's default driver is not used and the output is not sent elsewhere.
+// Default [DefaultLogSize].
+func WithLogSize(bytes int64) Option {
+	return func(c *config) error {
+		if bytes <= 0 {
+			return fmt.Errorf("%w: log size must be positive", ErrInvalidOption)
+		}
+		c.logSize = bytes
 		return nil
 	}
 }
@@ -241,10 +292,10 @@ func WithLogger(l *slog.Logger) Option {
 // what it cannot use.
 func New(engine Engine, gateway Gateway, binaries bootstrap.BinaryProvider, opts ...Option) (*Platform, error) {
 	minimum, _ := parseVersion(DefaultMinimumVersion)
-	minimumVM, _ := parseVersion(DefaultMinimumVMVersion)
 	c := config{
 		prefix: DefaultNamePrefix, uplink: DefaultUplinkNetwork, pool: DefaultSubnetPool(),
-		minimum: minimum, minimumVM: minimumVM, preflightTTL: DefaultPreflightTTL,
+		minimum: minimum, preflightTTL: DefaultPreflightTTL,
+		processes: DefaultProcessLimit, logSize: DefaultLogSize,
 		interval: DefaultCheckInterval, readyTimeout: DefaultReadyTimeout,
 		callTimeout: DefaultCallTimeout, logLimit: DefaultLogLimit, clock: clock.System(),
 	}
@@ -273,9 +324,13 @@ func New(engine Engine, gateway Gateway, binaries bootstrap.BinaryProvider, opts
 	if err != nil {
 		return nil, err
 	}
+	profile, err := seccompProfile(c.sockets32)
+	if err != nil {
+		return nil, err
+	}
 	gateway.RootsPEM = bytes.Clone(gateway.RootsPEM)
 	return &Platform{
-		api: client, gateway: gateway, binaries: binaries, config: c,
+		api: client, gateway: gateway, binaries: binaries, config: c, seccomp: profile,
 		taken: map[workload]bool{}, checks: map[string]bool{},
 		preflightTurn: make(chan struct{}, 1),
 	}, nil

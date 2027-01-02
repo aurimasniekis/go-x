@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/aurimasniekis/go-x/workload/bootstrap"
 	"github.com/aurimasniekis/go-x/workload/isolation"
@@ -18,15 +19,37 @@ import (
 // helperUser runs the relay and the holder.
 const helperUser = "65532:65532"
 
+// logDriver is set on every container, so that the output stays on the
+// engine, is bounded, and can be read whatever the engine's default is.
+const logDriver = "json-file"
+
+// limits are what the platform bounds on one engine.
+type limits struct {
+	processes int64 // of each container; 0 is none
+	memory    int64 // of the workload; 0 is none
+	swap      bool  // the engine can bound swap too
+}
+
 // hardened is the base of every container of a workload.
-func hardened() hostConfig {
-	return hostConfig{
+func (p *Platform) hardened(l limits) hostConfig {
+	h := hostConfig{
 		CapDrop:       []string{"ALL"},
-		SecurityOpt:   []string{"no-new-privileges"},
+		SecurityOpt:   []string{"no-new-privileges", "seccomp=" + p.seccomp},
 		RestartPolicy: restartPolicy{Name: "no"},
 		IpcMode:       "private",
 		CgroupnsMode:  "private",
 	}
+	if l.processes > 0 {
+		h.PidsLimit = &l.processes
+	}
+	return h
+}
+
+// logConfig bounds the output that the engine keeps for a container.
+func (p *Platform) logConfig() *logConfig {
+	return &logConfig{Type: logDriver, Config: map[string]string{
+		"max-size": strconv.FormatInt(p.logSize, 10), "max-file": "1",
+	}}
 }
 
 // relaySysctls keep the relay from forwarding packets, and let it listen on
@@ -50,6 +73,8 @@ type sandbox struct {
 	relayID, holderID, workloadID     string
 
 	image  string // the ID of the workload's image
+	user   string // what the workload runs as
+	limits limits
 	mounts []mount
 	// volumes are the anonymous volumes that the image declares.
 	volumes map[string]struct{}
@@ -63,7 +88,8 @@ type plan struct {
 	argv     []string
 	env      []string
 	workDir  string
-	user     string
+	user     string // as the launch says
+	runsAs   string // the user of the launch, or of the image
 	readOnly bool
 	inject   []isolation.Injection
 	ports    []uint16
@@ -99,8 +125,9 @@ func (p *Platform) putFiles(ctx context.Context, container, dir string, files ma
 // build creates the network, the volumes, the relay, the holder and the
 // workload's container, which gets no process. The caller removes what was
 // created when it fails.
-func (p *Platform) build(ctx context.Context, helper string, s *sandbox, w plan, token []byte) error {
-	set := s.set
+func (p *Platform) build(ctx context.Context, pf *preflight, s *sandbox, w plan, token []byte) error {
+	set, helper := s.set, pf.helper
+	s.limits, s.user = pf.limits, w.runsAs
 	s.network = set.name("net")
 	id, subnet, err := p.createNetwork(ctx, networkCreate{
 		Name: s.network, Driver: "bridge", Internal: true, Options: isolatedOptions(), Labels: set.labels,
@@ -118,15 +145,15 @@ func (p *Platform) build(ctx context.Context, helper string, s *sandbox, w plan,
 		return err
 	}
 	// A container that never starts, through which the volumes are filled.
+	fill := p.hardened(s.limits)
+	fill.NetworkMode = "none"
+	fill.Mounts = []mount{
+		{Type: "volume", Source: s.filesVolume, Target: "/files", VolumeOptions: &volumeOptions{NoCopy: true}},
+		{Type: "volume", Source: s.relayVolume, Target: "/relay", VolumeOptions: &volumeOptions{NoCopy: true}},
+	}
 	s.filesID, err = p.createContainer(ctx, set, "fill", containerCreate{
 		Image: helper, Entrypoint: []string{binaryPath, "version"}, User: helperUser,
-		HostConfig: hostConfig{
-			NetworkMode: "none", CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"},
-			Mounts: []mount{
-				{Type: "volume", Source: s.filesVolume, Target: "/files", VolumeOptions: &volumeOptions{NoCopy: true}},
-				{Type: "volume", Source: s.relayVolume, Target: "/relay", VolumeOptions: &volumeOptions{NoCopy: true}},
-			},
-		},
+		HostConfig: fill,
 	})
 	if err != nil {
 		return err
@@ -148,7 +175,7 @@ func (p *Platform) build(ctx context.Context, helper string, s *sandbox, w plan,
 		return err
 	}
 
-	holder := hardened()
+	holder := p.hardened(s.limits)
 	holder.NetworkMode = s.network
 	holder.ReadonlyRootfs = true
 	// Names are asked of the relay only, and no search domain is added.
@@ -172,7 +199,7 @@ func (p *Platform) build(ctx context.Context, helper string, s *sandbox, w plan,
 // startRelay creates and starts the relay, on the workload's network and on
 // the uplink.
 func (p *Platform) startRelay(ctx context.Context, helper string, s *sandbox) error {
-	relay := hardened()
+	relay := p.hardened(s.limits)
 	relay.NetworkMode = s.network
 	relay.ReadonlyRootfs = true
 	relay.Sysctls = relaySysctls()
@@ -220,17 +247,24 @@ func (p *Platform) fill(ctx context.Context, s *sandbox, w plan) error {
 
 // inject writes one injection, opened for the platform of the image.
 func (p *Platform) inject(ctx context.Context, container, dir, name string, in isolation.Injection, t isolation.Target) error {
-	blob, err := in.Open(ctx, t)
+	// Open gets ctx itself: the body that it returns may end with it.
+	wait, cancel := context.WithTimeout(ctx, p.callTimeout)
+	defer cancel()
+	blob, err := bounded(wait, func() (isolation.Blob, error) { return in.Open(ctx, t) }, func(late isolation.Blob) {
+		if late.Body != nil {
+			_ = late.Body.Close()
+		}
+	})
 	if err != nil {
 		return fmt.Errorf("docker: injection %q: %w", clean(in.Path), err)
 	}
-	opened := false
+	var opened atomic.Bool
 	err = p.api.upload(ctx, http.MethodPut, "/containers/"+container+"/archive", url.Values{"path": {dir}},
 		func(w *tar.Writer) error {
-			opened = true
+			opened.Store(true)
 			return tarBlob(w, name, int64(in.Mode&fs.ModePerm), blob)
 		})
-	if !opened && blob.Body != nil {
+	if !opened.Load() && blob.Body != nil {
 		_ = blob.Body.Close()
 	}
 	if err != nil {
@@ -240,7 +274,13 @@ func (p *Platform) inject(ctx context.Context, container, dir, name string, in i
 }
 
 func (p *Platform) createWorkload(ctx context.Context, s *sandbox, w plan) error {
-	hc := hardened()
+	hc := p.hardened(s.limits)
+	if s.limits.memory > 0 {
+		hc.Memory = s.limits.memory
+		if s.limits.swap {
+			hc.MemorySwap = s.limits.memory
+		}
+	}
 	hc.NetworkMode = "container:" + s.holderID
 	hc.ReadonlyRootfs = w.readOnly
 	hc.Mounts = s.mounts

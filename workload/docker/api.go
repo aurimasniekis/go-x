@@ -145,29 +145,58 @@ func (a *api) mutate(ctx context.Context, method, path string, query url.Values,
 	return decode(res.Body, out)
 }
 
+// signal asks for a change that creates nothing, and ends with ctx.
+func (a *api) signal(ctx context.Context, path string) error {
+	ctx, cancel := context.WithTimeout(ctx, a.timeout)
+	defer cancel()
+	res, err := a.send(ctx, http.MethodPost, path, nil, nil, "")
+	if err != nil {
+		return err
+	}
+	drain(res)
+	return nil
+}
+
 // upload sends the tar stream that write produces. An error of write wins over
-// the error of the request that it broke.
+// the error of the request that it broke. It creates nothing by itself, so it
+// ends with ctx. write may run code of the caller, which is not waited for
+// beyond ctx and the call timeout.
 func (a *api) upload(ctx context.Context, method, path string, query url.Values, write func(*tar.Writer) error) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("docker: %s %s: %w", method, path, err)
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.timeout)
+	ctx, cancel := context.WithTimeout(ctx, a.timeout)
 	defer cancel()
 	reader, writer := io.Pipe()
 	written := make(chan error, 1)
 	go func() {
+		err := errCallback
+		defer func() {
+			_ = recover() // err says so
+			// A nil error ends the body.
+			_ = writer.CloseWithError(err)
+			written <- err
+		}()
 		w := tar.NewWriter(writer)
-		err := write(w)
-		if err == nil {
+		if err = write(w); err == nil {
 			err = w.Close()
 		}
-		// A nil error ends the body.
-		_ = writer.CloseWithError(err)
-		written <- err
 	}()
+	// The client waits for the read of the body that it is in, also when ctx
+	// has ended: closing the pipe ends that read.
+	stop := context.AfterFunc(ctx, func() { _ = reader.CloseWithError(ctx.Err()) })
+	defer stop()
 	res, err := a.send(ctx, method, path, query, reader, "application/x-tar")
 	_ = reader.CloseWithError(io.ErrClosedPipe)
-	werr := <-written
+	var werr error
+	select {
+	case werr = <-written:
+	case <-ctx.Done():
+		if res != nil {
+			drain(res)
+		}
+		return fmt.Errorf("docker: %s %s: %w", method, path, ctx.Err())
+	}
 	if werr != nil && !errors.Is(werr, io.ErrClosedPipe) {
 		if res != nil {
 			drain(res)

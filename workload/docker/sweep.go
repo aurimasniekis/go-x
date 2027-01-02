@@ -9,14 +9,16 @@ import (
 	"slices"
 )
 
-// Sweep removes the containers, networks and volumes with this platform's name
-// prefix that keep does not claim, and those of validations that are not
-// running in this Platform. It returns the number of workload generations it
-// removed. keep is asked about every generation found, also about those of this
-// Platform. The imported helper image and pulled images stay.
+// Sweep removes the containers, networks and volumes that a platform with this
+// name prefix made and that keep does not claim, and those of validations that
+// are not running in this Platform. It returns the number of workload
+// generations it removed. keep is asked about every generation found, also
+// about those of this Platform. The imported helper image and pulled images
+// stay.
 //
-// It knows its objects by their labels, so two programs with one prefix remove
-// each other's.
+// It knows an object as its own by its labels together with its name, which
+// has to be the one that the labels give; it leaves everything else. Two
+// programs with one prefix remove each other's.
 func (p *Platform) Sweep(ctx context.Context, keep func(id string, generation int64) bool) (int, error) {
 	if keep == nil {
 		return 0, fmt.Errorf("%w: a nil keep would remove everything", ErrInvalidOption)
@@ -28,7 +30,8 @@ func (p *Platform) Sweep(ctx context.Context, keep func(id string, generation in
 	found := map[workload][]held{}
 	for _, h := range all {
 		// The list keeps containers before networks and volumes.
-		found[h.workload()] = append(found[h.workload()], h)
+		w, _ := p.owned(h)
+		found[w] = append(found[w], h)
 	}
 	order := slices.SortedFunc(maps.Keys(found), func(a, b workload) int {
 		return cmp.Or(cmp.Compare(a.run, b.run), cmp.Compare(a.id, b.id), cmp.Compare(a.generation, b.generation))

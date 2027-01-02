@@ -35,28 +35,44 @@ that differs from what it asked for.
 
 ## What is refused
 
-- An engine older than 28.0.0, or one in a virtual machine older than 29.8.0
-  ([`WithMinimumVersion`](../options.go), `WithMinimumVMVersion`). The second
-  can be waived as the guarantee `host.no_vsock`.
+- An engine older than 28.0.0 ([`WithMinimumVersion`](../options.go)), one
+  without seccomp, or a runtime other than `runc`.
 - A network that is not internal and in isolated gateway mode, has IPv6, has an
-  address of the host or another container.
+  address of the host, another option or another container.
 - Host networking or another namespace; a privileged container or an added
-  capability; a security option other than `no-new-privileges`, such as
-  unconfined seccomp or AppArmor; the host's process, IPC, UTS, user or cgroup
-  namespace; devices.
-- Mounts of the host, such as the engine's socket; published ports; extra hosts
-  or links; a restart policy.
+  capability or group; another user, seccomp profile or security option; the
+  host's process, IPC, UTS, user or cgroup namespace; devices; `tmpfs`.
+- Fewer masked or read-only paths than Docker's defaults.
+- A mount that was not asked for, of the host (such as the engine's socket) or
+  of the relay's volume; published ports; extra hosts or links; a restart
+  policy; other limits or another log driver.
+- A setting of a container that the platform does not know.
 - A second network on the holder; an uplink that is not a bridge network.
 - A relay that forwards packets, or is on other networks than its two.
 - A gateway that cannot be reached or does not accept the token.
 
+## Which objects are the platform's
+
+Every object carries labels with the prefix: the owner, the workload's ID and
+generation, and a random value of the `Prepare` that made it. Labels that an
+image brings are overwritten. An object counts as the platform's only when all
+of them are there and its name matches them. `Close` and a `Prepare` that
+fails remove the objects with their own random value only, so they do not take
+away those of another `Prepare` of the same generation. `Sweep` leaves what
+its function wants, and what is being prepared or validated.
+
 ## After the start
 
 The platform watches the engine's events and reads the objects back every ten
-seconds ([`WithCheckInterval`](../options.go)). It closes `Broken` and kills
+seconds ([`WithCheckInterval`](../options.go)). It closes `Broken` and stops
 the workload when a network is attached, the holder or relay ends or is
 changed, or the engine stops answering. A change that the engine reports no
 event for is found at the next read-back, so it can be in effect that long.
+
+The platform goes on trying to stop a broken workload until it succeeds or
+`Close` does. After three failed attempts `Wait` returns
+`isolation.ErrStopUnconfirmed`. A process that has died stops nothing: call
+`Sweep` when it is back.
 
 A relay that ends because its interface was replaced is started again.
 
@@ -65,27 +81,29 @@ A relay that ends because its interface was replaced is started again.
 The integration suite runs the conformance suite of `workload/isolation` on an
 engine, and has a workload try: TCP and UDP to a server on another network
 (IPv4, and IPv6 where the engine has it), to it as a resolver, to every address
-of the host, to a metadata address and to another workload; raw and packet sockets, vsock,
-`io_uring`, a new network namespace and a new interface. A process with the
+of the host, to a metadata address and to another workload; raw and packet sockets, vsock (also from a
+32-bit program and through the 32-bit system calls), `io_uring`, a new network namespace and a new interface. A process with the
 engine's default capabilities in the workload's namespace sends hand-made
 frames, which arrive neither outside nor at the host. Two hundred workloads
 connect out as their first instruction, and nothing arrives outside. `curl` and `git`, with no proxy settings, reach an
 allowed upstream and not a forbidden one.
 
+With a rootful engine the suite also starts an engine of its own, in a
+container, without AppArmor and with `rp_filter` 0. There it kills the daemon
+under a running workload, with and without live-restore, puts a server at a
+metadata address of the engine's host, and shows the gap of `network.no_host`
+with a bound socket.
+
 ## Limits
 
-- Before Engine 29.8.0 the default seccomp profile does not cover the 32-bit
-  system call, so a 32-bit program can open a vsock socket. Where the machine
-  has a vsock peer, such as the host of a virtual machine, that is a way out.
-  The platform refuses this for engines it recognises as running in a virtual
-  machine; an engine in a virtual machine that looks like any other Linux (a
-  cloud instance, for example) is not recognised. Use
-  `WithMinimumVersion("29.8.0")` where this matters.
+- `network.no_host` is partial, see above.
 - The kernel is shared with the host. A kernel or runtime vulnerability is
   outside what this checks.
-- A restart of the engine while a workload runs has not been tested.
 - The gateway decides what is reachable. The relay vouches for the address of a
   connection, which the workload chooses.
 - The relay's token file is replaced in place. A stream that opens during the
   replacement can be refused.
-- No resources are limited.
+- Code that you pass (`GatewayToken`, `Injection.Open`, the binary provider) is
+  waited for no longer than the call's context, and goes on running if it does
+  not return.
+- CPU and disk are not limited.

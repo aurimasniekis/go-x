@@ -3,6 +3,7 @@ package docker
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -21,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -93,7 +95,20 @@ type fakeEngine struct {
 	accepts   map[string]bool // tokens the gateway accepts
 	reachable map[string]bool // prohibited targets that are reached anyway
 	tamper    func(role string, object any)
-	probes    int
+	probes    []probeSeen
+	// gate runs before a request is answered, without the lock.
+	gate func(call string)
+	// extra adds settings to the host configuration of a role.
+	extra map[string]map[string]any
+	// onStart runs when the workload's container starts, with the lock.
+	onStart func(workload *fakeContainer)
+}
+
+// probeSeen is a probe that ran.
+type probeSeen struct {
+	user    string
+	shared  bool // in the network namespace of a workload
+	targets []string
 }
 
 func newFake(t *testing.T) *fakeEngine {
@@ -103,6 +118,7 @@ func newFake(t *testing.T) *fakeEngine {
 		info: engineInfo{
 			ID: "engine-1", Name: "fake", ServerVersion: "29.8.0", Architecture: "x86_64", OSType: "linux",
 			OperatingSystem: "Linux", KernelVersion: "6.8", SecurityOptions: []string{"name=seccomp,profile=builtin"},
+			DefaultRuntime: "runc", PidsLimit: true, MemoryLimit: true, SwapLimit: true,
 		},
 		containers: map[string]*fakeContainer{}, networks: map[string]*fakeNetwork{},
 		volumes: map[string]*fakeVolume{}, images: map[string]fakeImageInfo{}, pullable: map[string]bool{},
@@ -130,6 +146,15 @@ func (f *fakeEngine) addImage(ref, arch string, entrypoint, cmd []string) {
 	img.Config.Entrypoint, img.Config.Cmd = entrypoint, cmd
 	f.images[ref] = fakeImageInfo{img}
 	f.images[img.ID] = fakeImageInfo{img}
+}
+
+// change changes the description of an image.
+func (f *fakeEngine) changeImage(ref string, change func(*imageInspect)) {
+	f.locked(func() {
+		img := f.images[ref]
+		change(&img.inspect)
+		f.images[ref], f.images[img.inspect.ID] = img, img
+	})
 }
 
 func (f *fakeEngine) id() string {
@@ -233,6 +258,12 @@ func (f *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	call := r.Method + " " + path
 	if name := r.URL.Query().Get("name"); name != "" {
 		call += "?" + roleOf(name)
+	}
+	f.mu.Lock()
+	gate := f.gate
+	f.mu.Unlock()
+	if gate != nil {
+		gate(call)
 	}
 	if r.Method == http.MethodGet && path == "/events" {
 		f.events(w, r)
@@ -501,7 +532,8 @@ func (f *fakeEngine) volume(w http.ResponseWriter, r *http.Request, parts []stri
 		if f.volumes[spec.Name] == nil {
 			f.volumes[spec.Name] = &fakeVolume{labels: spec.Labels, files: map[string][]byte{}}
 		}
-		reply(w, 201, spec)
+		// A volume that exists is given back as it is.
+		reply(w, 201, volumeCreate{Name: spec.Name, Labels: f.volumes[spec.Name].labels})
 	default:
 		for _, c := range f.containers {
 			for _, m := range c.spec.HostConfig.Mounts {
@@ -528,11 +560,22 @@ func (f *fakeEngine) inspectOf(c *fakeContainer) containerInspect {
 		out.State.Pid = 100
 	}
 	out.Config.Labels = c.spec.Labels
-	out.HostConfig = c.spec.HostConfig
+	out.Config.User = cmp.Or(c.spec.User, f.images[c.spec.Image].inspect.Config.User)
+	out.HostConfig.hostConfig = c.spec.HostConfig
+	out.HostConfig.Runtime = "runc"
+	out.HostConfig.MaskedPaths = []string{"/proc/kcore", "/proc/keys", "/sys/firmware", "/proc/acpi"}
+	out.HostConfig.ReadonlyPaths = []string{"/proc/sys", "/proc/sysrq-trigger", "/proc/bus"}
 	out.HostConfig.SecurityOpt = slices.Clone(out.HostConfig.SecurityOpt)
 	out.HostConfig.Sysctls = maps.Clone(out.HostConfig.Sysctls)
 	for _, m := range c.spec.HostConfig.Mounts {
 		out.Mounts = append(out.Mounts, mountPoint{Type: m.Type, Name: m.Source, Destination: m.Target, RW: !m.ReadOnly})
+	}
+	// The engine makes a volume for each that the image declares.
+	for declared := range f.images[c.spec.Image].inspect.Config.Volumes {
+		at := path.Clean(declared)
+		if !slices.ContainsFunc(c.spec.HostConfig.Mounts, func(m mount) bool { return m.Target == at }) {
+			out.Mounts = append(out.Mounts, mountPoint{Type: "volume", Name: "anonymous-" + c.id, Destination: at, RW: true})
+		}
 	}
 	out.NetworkSettings.Networks = map[string]struct {
 		NetworkID string
@@ -584,7 +627,20 @@ func (f *fakeEngine) container(w http.ResponseWriter, r *http.Request, parts []s
 		if f.tamper != nil {
 			f.tamper(roleOf(c.name), &out)
 		}
-		reply(w, 200, out)
+		extra := f.extra[roleOf(c.name)]
+		content, err := json.Marshal(out)
+		var document map[string]any
+		if err == nil {
+			err = json.Unmarshal(content, &document)
+		}
+		if err != nil {
+			refuse(w, 500, err.Error())
+			return
+		}
+		if host, ok := document["HostConfig"].(map[string]any); ok {
+			maps.Copy(host, extra)
+		}
+		reply(w, 200, document)
 	case action == "archive":
 		f.archive(w, r, c, body)
 	case action == "start":
@@ -632,6 +688,13 @@ func (f *fakeEngine) create(w http.ResponseWriter, r *http.Request, body []byte)
 	if p := spec.HostConfig.RestartPolicy.Name; p != "" && p != "no" {
 		f.t.Errorf("%s has a restart policy", name)
 	}
+	// A container takes over the labels of its image that it does not set.
+	labels := maps.Clone(f.images[spec.Image].inspect.Config.Labels)
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	maps.Copy(labels, spec.Labels)
+	spec.Labels = labels
 	c := &fakeContainer{
 		id: f.id(), name: name, spec: spec, networks: map[string]string{}, status: "created",
 		files: map[string][]byte{}, done: make(chan struct{}),
@@ -712,15 +775,22 @@ func (f *fakeEngine) start(w http.ResponseWriter, c *fakeContainer) {
 	c.status, c.done = "running", make(chan struct{})
 	if strings.HasSuffix(c.name, "-workload") {
 		f.started[c.spec.Labels[labelID]+"/"+c.spec.Labels[labelGeneration]] = true
+		if f.onStart != nil {
+			f.onStart(c)
+		}
 	}
 	if len(c.spec.Entrypoint) > 1 && c.spec.Entrypoint[0] == binaryPath && c.spec.Entrypoint[1] == "probe" {
-		f.probes++
 		content, ok := f.file(c, c.spec.Entrypoint[3])
 		var in probe.Input
 		if !ok || json.Unmarshal(content, &in) != nil {
 			c.logs = []byte("no input")
 			f.end(c, 125)
 		} else {
+			seen := probeSeen{user: c.spec.User, shared: strings.HasPrefix(c.spec.HostConfig.NetworkMode, "container:")}
+			for _, target := range slices.Concat(in.Required, in.Prohibited) {
+				seen.targets = append(seen.targets, target.Name)
+			}
+			f.probes = append(f.probes, seen)
 			c.logs, _ = json.Marshal(f.probe(c, in))
 			f.end(c, 0)
 		}
@@ -864,9 +934,15 @@ func staticToken(token string) tokenSource {
 	return func(context.Context) (string, time.Time, error) { return token, time.Time{}, nil }
 }
 
+// allowed is the least that a profile has to waive until network.no_host is
+// probed.
+func allowed() isolation.Profile {
+	return isolation.Profile{Waive: map[isolation.Guarantee]string{isolation.NoHost: "not probed yet"}}
+}
+
 func testLaunch(id string) isolation.Launch {
 	return isolation.Launch{
-		ID: id, Generation: 1, Image: workImage, DNS: true, GatewayToken: staticToken(goodToken),
+		ID: id, Generation: 1, Image: workImage, DNS: true, GatewayToken: staticToken(goodToken), Profile: allowed(),
 		Inject: []isolation.Injection{fileInjection("/run/trust/ca.pem", "ca", false)},
 	}
 }

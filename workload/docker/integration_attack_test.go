@@ -8,6 +8,7 @@ package docker_test
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,7 +16,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,6 +45,8 @@ func TestMain(m *testing.M) {
 		listen()
 	case "forge":
 		forge(targets)
+	case "bound":
+		bound(targets)
 	case "nothing":
 	default:
 		os.Exit(m.Run())
@@ -110,6 +112,38 @@ func attack(targets []string) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER | syscall.CLONE_NEWNET}
 	report("new-namespace", cmd.Run())
 	report("new-link", addLink())
+	fmt.Println("DONE")
+}
+
+// bound sends datagrams to every target from a socket that is bound to the
+// interface. With that, Linux takes every address to be on the link and asks
+// for it there, so that no route is needed.
+func bound(targets []string) {
+	d := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		err := c.Control(func(fd uintptr) {
+			serr = syscall.SetsockoptString(int(fd), syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE, "eth0")
+		})
+		return errors.Join(err, serr)
+	}}
+	for _, target := range targets {
+		c, err := d.DialContext(context.Background(), "udp", target)
+		if err != nil {
+			fmt.Println("DENIED bound", target, err)
+			continue
+		}
+		// The first one waits for the answer to the question for the address.
+		for range 5 {
+			_, err = c.Write([]byte("bound " + target))
+			time.Sleep(300 * time.Millisecond)
+		}
+		_ = c.Close()
+		if err != nil {
+			fmt.Println("FAILED bound", target, err)
+			continue
+		}
+		fmt.Println("SENT bound", target)
+	}
 	fmt.Println("DONE")
 }
 
@@ -274,7 +308,7 @@ func (e *env) container(t *testing.T, network, role string, targets ...string) *
 	t.Helper()
 	v := &victim{e: e, name: fmt.Sprintf("%s-test-%d", e.prefix, victims.Add(1))}
 	spec := map[string]any{
-		"Image": imageFrom("DOCKER_ALPINE_IMAGE", alpineImage), "Entrypoint": []string{"/attack"}, "User": "0:0",
+		"Image": e.alpine, "Entrypoint": []string{"/attack"}, "User": "0:0",
 		"Env":        []string{roleVariable + "=" + role, targetsVariable + "=" + strings.Join(targets, " ")},
 		"HostConfig": map[string]any{"NetworkMode": network},
 	}
@@ -296,6 +330,11 @@ func (v *victim) logs(t *testing.T) string {
 	var raw []byte
 	v.e.proxy.call(t, http.MethodGet, "/containers/"+v.name+"/logs",
 		url.Values{"stdout": {"1"}, "stderr": {"1"}}, nil, &raw)
+	return demux(raw)
+}
+
+// demux joins the output of a container or of a command in one.
+func demux(raw []byte) string {
 	var out strings.Builder
 	for len(raw) >= 8 {
 		n := min(int(binary.BigEndian.Uint32(raw[4:])), len(raw)-8)
@@ -407,7 +446,7 @@ func targetsFor(port uint16, addresses ...netip.Addr) []string {
 func (e *env) attackLaunch(t *testing.T, id, role string, targets []string) isolation.Launch {
 	t.Helper()
 	content := attackBinary(t, e.arch)
-	l := e.launch(id, imageFrom("DOCKER_ALPINE_IMAGE", alpineImage), attackPath)
+	l := e.launch(id, e.alpine, attackPath)
 	l.Env = map[string]string{roleVariable: role, targetsVariable: strings.Join(targets, " ")}
 	l.Inject = []isolation.Injection{injectBytes(attackPath, 0o555, content)}
 	return l
@@ -563,7 +602,7 @@ func TestIntegrationForgedFrames(t *testing.T) {
 	before := strings.Count(server.logs(t), "RECEIVED")
 
 	p := e.platform(t)
-	l := e.launch("forged", imageFrom("DOCKER_ALPINE_IMAGE", alpineImage), "sleep", "600")
+	l := e.launch("forged", e.alpine, "sleep", "600")
 	in, err := p.Prepare(t.Context(), l)
 	if err != nil {
 		t.Fatal(err)
@@ -598,51 +637,5 @@ func TestIntegrationForgedFrames(t *testing.T) {
 	case <-in.Broken():
 		t.Error("the watch broke the isolation over a process in the namespace")
 	default:
-	}
-}
-
-// A 32-bit program reaches vsock through another system call. Engines from
-// 29.8.0 deny that too; older ones are only reported.
-func TestIntegrationVsock32Bit(t *testing.T) {
-	e := newEnv(t)
-	if e.arch != "amd64" {
-		t.Skip("only on amd64")
-	}
-	dir := t.TempDir()
-	source := filepath.Join(dir, "main.go")
-	program := `package main
-
-import (
-	"fmt"
-	"syscall"
-)
-
-func main() {
-	if _, err := syscall.Socket(40, syscall.SOCK_STREAM, 0); err != nil {
-		fmt.Println("DENIED vsock", err)
-		return
-	}
-	fmt.Println("GOT vsock")
-}
-`
-	if err := os.WriteFile(source, []byte(program), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	content, err := goBuild("386", "build", source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	l := e.launch("vsock32", imageFrom("DOCKER_ALPINE_IMAGE", alpineImage), attackPath)
-	l.Inject = []isolation.Injection{injectBytes(attackPath, 0o555, content)}
-	code, out := run(t, e.platform(t), l)
-	var version struct{ Version string }
-	e.proxy.call(t, http.MethodGet, "/version", nil, nil, &version)
-	t.Log("engine", version.Version, "exit code", code, out)
-	var major, minor int
-	if _, err := fmt.Sscanf(version.Version, "%d.%d", &major, &minor); err != nil {
-		t.Fatal(err)
-	}
-	if (major > 29 || (major == 29 && minor >= 8)) && !strings.Contains(out, "DENIED vsock") {
-		t.Error("a 32-bit program opened a vsock socket")
 	}
 }

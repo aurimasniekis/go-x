@@ -56,11 +56,20 @@ type engine struct {
 	versionKnown            bool
 	os, arch                string // arch as GOARCH; empty when not supported
 	rootless, desktop, vm   bool
-	seccomp                 bool // the built-in filter applies by default
+	seccomp                 bool // the engine and its kernel have seccomp
+	pids, memory, swap      bool // what the engine can limit
+	// kernel, runtime and security are kept for identity.
+	kernel, runtime, security string
 }
 
-// identity changes when the engine is another one or another version.
-func (e engine) identity() string { return e.id + "\x00" + e.name + "\x00" + e.serverVersion }
+// identity changes when the engine is another one, or when something that a
+// preflight rests on has changed.
+func (e engine) identity() string {
+	return strings.Join([]string{
+		e.id, e.name, e.serverVersion, e.kernel, e.runtime, e.security,
+		strconv.FormatBool(e.pids), strconv.FormatBool(e.memory), strconv.FormatBool(e.swap),
+	}, "\x00")
+}
 
 func (e engine) String() string {
 	kind := "rootful"
@@ -82,7 +91,12 @@ func (p *Platform) engine(ctx context.Context) (engine, error) {
 	if err := p.api.get(ctx, "/info", nil, &info); err != nil {
 		return engine{}, err
 	}
-	e := engine{id: info.ID, name: info.Name, serverVersion: info.ServerVersion, os: info.OSType}
+	options := slices.Sorted(slices.Values(info.SecurityOptions))
+	e := engine{
+		id: info.ID, name: info.Name, serverVersion: info.ServerVersion, os: info.OSType,
+		kernel: info.KernelVersion, runtime: info.DefaultRuntime, security: strings.Join(options, ";"),
+		pids: info.PidsLimit, memory: info.MemoryLimit, swap: info.SwapLimit,
+	}
 	e.version, e.versionKnown = parseVersion(info.ServerVersion)
 	switch info.Architecture {
 	case "x86_64", "amd64":
@@ -95,7 +109,9 @@ func (p *Platform) engine(ctx context.Context) (engine, error) {
 		case o == "name=rootless":
 			e.rootless = true
 		case strings.HasPrefix(o, "name=seccomp,"):
-			e.seccomp = strings.HasSuffix(o, "profile=builtin") || strings.HasSuffix(o, "profile=default")
+			// Whatever the engine's default profile is: the platform
+			// passes its own.
+			e.seccomp = true
 		}
 	}
 	kernel := strings.ToLower(info.KernelVersion)
@@ -134,11 +150,16 @@ func (p *Platform) Capabilities(ctx context.Context) (isolation.Capabilities, er
 			"network.isolated": e.versionKnown && e.version.atLeast(version{major: 28}),
 			"rootless":         e.rootless,
 			"virtual_machine":  e.vm,
-			"seccomp.builtin":  e.seccomp,
+			"seccomp":          e.seccomp,
+			"limit.processes":  e.pids,
+			"limit.memory":     e.memory,
 		},
 	}
 	if !e.seccomp {
-		c.Notes = append(c.Notes, "the engine has no built-in seccomp profile: vsock is not blocked")
+		c.Notes = append(c.Notes, "the engine has no seccomp: it is refused")
+	}
+	if !e.pids {
+		c.Notes = append(c.Notes, "the engine cannot limit the number of processes of a workload")
 	}
 	return c, nil
 }

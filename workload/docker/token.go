@@ -19,7 +19,15 @@ type tokenSource = func(context.Context) (string, time.Time, error)
 func (p *Platform) token(ctx context.Context, source tokenSource) ([]byte, time.Time, error) {
 	call, cancel := context.WithTimeout(ctx, p.callTimeout)
 	defer cancel()
-	token, expires, err := source(call)
+	type answer struct {
+		token   string
+		expires time.Time
+	}
+	got, err := bounded(call, func() (answer, error) {
+		token, expires, err := source(call)
+		return answer{token, expires}, err
+	}, nil)
+	token, expires := got.token, got.expires
 	switch {
 	case ctx.Err() != nil:
 		return nil, time.Time{}, fmt.Errorf("docker: gateway token: %w", ctx.Err())

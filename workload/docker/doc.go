@@ -9,6 +9,12 @@
 // that the package imports into the engine. Nothing of the engine's host is
 // mounted, so the engine may be anywhere.
 //
+// network.no_host is reported partial, on every engine: a socket that is bound
+// to the workload's interface can reach the engine's host by UDP where
+// rp_filter is 0 there, and no probe tries it yet. An [isolation.Profile] has to
+// waive it. Every container of a workload has the package's own seccomp
+// profile, which refuses vsock sockets; see [With32BitSockets].
+//
 // [New] takes the engine, the gateway and the binaries; [Platform.Validate]
 // tries the engine, [Platform.Prepare] creates and checks a workload and
 // returns an [isolation.Instance], and [Platform.Sweep] removes what earlier

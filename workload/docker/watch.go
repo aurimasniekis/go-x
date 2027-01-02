@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -61,7 +62,7 @@ func (in *instance) watch() (err error) {
 
 // supervise handles events and periodic checks, one at a time.
 func (in *instance) supervise(ctx context.Context, stream <-chan event) {
-	restarts := 0
+	restarts, lost := 0, ""
 	timer := in.p.clock.After(in.p.interval)
 	for !in.finished() {
 		var why string
@@ -72,16 +73,18 @@ func (in *instance) supervise(ctx context.Context, stream <-chan event) {
 			return
 		case ev, ok := <-stream:
 			if !ok {
-				why = "the event stream of the engine ended"
+				stream, lost = nil, "the event stream of the engine ended"
+				why = lost
 				break
 			}
 			why = in.judgeEvent(ctx, ev, &restarts)
 		case <-timer:
-			why = in.recheck(ctx, &restarts)
+			why = cmp.Or(lost, in.recheck(ctx, &restarts))
 			timer = in.p.clock.After(in.p.interval)
 		}
-		if why != "" {
-			in.breakWith(why)
+		// A break is not taken while a Close removes the objects; if that
+		// fails, the next check finds it again.
+		if why != "" && in.breakWith(why) {
 			return
 		}
 	}

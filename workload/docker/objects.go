@@ -12,19 +12,23 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 )
 
-// The labels of everything the platform creates.
+// The labels of everything the platform creates. It sets every one of them on
+// every object, also when empty: a container takes over the labels of its
+// image that it does not set itself.
 const (
 	labelNamespace  = "com.github.aurimasniekis.go-x.docker."
 	labelOwner      = labelNamespace + "owner" // the name prefix
 	labelID         = labelNamespace + "id"    // the workload; empty for a preflight
 	labelGeneration = labelNamespace + "generation"
-	labelRun        = labelNamespace + "run" // the preflight
-	labelBinary     = labelNamespace + "binary"
+	labelRun        = labelNamespace + "run"      // the preflight; empty for a workload
+	labelInstance   = labelNamespace + "instance" // the Prepare or preflight that made it
+	labelBinary     = labelNamespace + "binary"   // on the helper image
 )
 
 // workload is one generation of a workload, or one preflight.
@@ -34,28 +38,33 @@ type workload struct {
 	run        string // the preflight; empty for a workload
 }
 
-// objectSet names and labels the objects of one workload.
+// objectSet names and labels the objects of one Prepare or preflight.
 type objectSet struct {
 	base   string
 	labels map[string]string
 }
 
-func (p *Platform) objects(w workload) objectSet {
-	base := p.prefix + "-check-" + w.run
-	if w.run == "" {
-		sum := sha256.Sum256([]byte(w.id))
-		base = p.prefix + "-" + hex.EncodeToString(sum[:8]) + "-" + strconv.FormatInt(w.generation, 10)
-	}
-	labels := map[string]string{
-		labelOwner: p.prefix, labelID: w.id, labelGeneration: strconv.FormatInt(w.generation, 10),
-	}
+// base is what the names of the objects of a workload begin with.
+func (p *Platform) base(w workload) string {
 	if w.run != "" {
-		labels[labelRun] = w.run
+		return p.prefix + "-check-" + w.run
 	}
-	return objectSet{base: base, labels: labels}
+	sum := sha256.Sum256([]byte(w.id))
+	return p.prefix + "-" + hex.EncodeToString(sum[:8]) + "-" + strconv.FormatInt(w.generation, 10)
+}
+
+// objects returns a new set, whose instance label no other one has.
+func (p *Platform) objects(w workload) objectSet {
+	return objectSet{base: p.base(w), labels: map[string]string{
+		labelOwner: p.prefix, labelID: w.id, labelGeneration: strconv.FormatInt(w.generation, 10),
+		labelRun: w.run, labelInstance: randomHex(8), labelBinary: "",
+	}}
 }
 
 func (o objectSet) name(role string) string { return o.base + "-" + role }
+
+// roles are the ends of the names of what the platform creates.
+var roles = regexp.MustCompile(`^(net|files|relay|fill|holder|workload|outside|near|canary6?|neighbor|probe-[0-9a-f]{6})$`)
 
 // randomHex returns 2n hexadecimal digits.
 func randomHex(n int) string {
@@ -72,13 +81,26 @@ type held struct {
 	labels map[string]string
 }
 
-func (h held) workload() workload {
-	generation, _ := strconv.ParseInt(h.labels[labelGeneration], 10, 64)
-	return workload{id: h.labels[labelID], generation: generation, run: h.labels[labelRun]}
+// owned reports whether an object is one that this platform made, and for
+// which workload: labels alone can be copied, so its name has to be the one
+// that the labels give.
+func (p *Platform) owned(h held) (workload, bool) {
+	for _, label := range []string{labelOwner, labelID, labelGeneration, labelRun, labelInstance} {
+		if _, ok := h.labels[label]; !ok {
+			return workload{}, false
+		}
+	}
+	generation, err := strconv.ParseInt(h.labels[labelGeneration], 10, 64)
+	w := workload{id: h.labels[labelID], generation: generation, run: h.labels[labelRun]}
+	if err != nil || h.labels[labelOwner] != p.prefix || h.labels[labelInstance] == "" || (w.id == "") == (w.run == "") {
+		return w, false
+	}
+	role, ok := strings.CutPrefix(h.name, p.base(w)+"-")
+	return w, ok && roles.MatchString(role)
 }
 
-// list returns everything of this platform that has the labels, containers
-// first, then networks, then volumes: the order in which they can be removed.
+// list returns what this platform made that has the labels, containers first,
+// then networks, then volumes: the order in which they can be removed.
 func (p *Platform) list(ctx context.Context, labels map[string]string) ([]held, error) {
 	filter := []string{labelOwner + "=" + p.prefix}
 	for k, v := range labels {
@@ -114,18 +136,23 @@ func (p *Platform) list(ctx context.Context, labels map[string]string) ([]held, 
 	}
 
 	var out []held
+	add := func(h held) {
+		if _, ok := p.owned(h); ok {
+			out = append(out, h)
+		}
+	}
 	for _, c := range containers {
 		name := c.ID
 		if len(c.Names) > 0 {
 			name = strings.TrimPrefix(c.Names[0], "/")
 		}
-		out = append(out, held{kind: "container", id: c.ID, name: name, labels: c.Labels})
+		add(held{kind: "container", id: c.ID, name: name, labels: c.Labels})
 	}
 	for _, n := range networks {
-		out = append(out, held{kind: "network", id: n.ID, name: n.Name, labels: n.Labels})
+		add(held{kind: "network", id: n.ID, name: n.Name, labels: n.Labels})
 	}
 	for _, v := range volumes.Volumes {
-		out = append(out, held{kind: "volume", id: v.Name, name: v.Name, labels: v.Labels})
+		add(held{kind: "volume", id: v.Name, name: v.Name, labels: v.Labels})
 	}
 	return out, nil
 }
@@ -179,8 +206,8 @@ func (p *Platform) removeNetwork(ctx context.Context, id string) error {
 	return p.api.mutate(ctx, http.MethodDelete, path, nil, nil, nil)
 }
 
-// remove removes everything of one workload or preflight. It does not end with
-// the caller's context.
+// remove removes everything that one Prepare or preflight made. It does not
+// end with the caller's context.
 func (p *Platform) remove(ctx context.Context, set objectSet) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*p.callTimeout)
 	defer cancel()
@@ -256,9 +283,15 @@ func (p *Platform) createNetwork(ctx context.Context, n networkCreate, want neti
 	return "", subnet, fmt.Errorf("docker: no free subnet in %s: %w", p.pool, err)
 }
 
+// createVolume creates a volume. The engine gives back a volume of this name
+// that exists already; that is [ErrExists].
 func (p *Platform) createVolume(ctx context.Context, set objectSet, role string) (string, error) {
 	name := set.name(role)
-	err := p.api.mutate(ctx, http.MethodPost, "/volumes/create", nil, volumeCreate{Name: name, Labels: set.labels}, nil)
+	var out volumeCreate
+	err := p.api.mutate(ctx, http.MethodPost, "/volumes/create", nil, volumeCreate{Name: name, Labels: set.labels}, &out)
+	if err == nil && out.Labels[labelInstance] != set.labels[labelInstance] {
+		return "", fmt.Errorf("%w: a volume of its name exists", ErrExists)
+	}
 	return name, err
 }
 
@@ -266,6 +299,7 @@ func (p *Platform) createVolume(ctx context.Context, set objectSet, role string)
 // name exists.
 func (p *Platform) createContainer(ctx context.Context, set objectSet, role string, c containerCreate) (string, error) {
 	c.Labels = set.labels
+	c.HostConfig.LogConfig = p.logConfig()
 	var out created
 	err := p.api.mutate(ctx, http.MethodPost, "/containers/create", url.Values{"name": {set.name(role)}}, c, &out)
 	if isStatus(err, http.StatusConflict) {

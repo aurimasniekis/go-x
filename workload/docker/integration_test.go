@@ -98,9 +98,8 @@ func engineTarget(t *testing.T) (network, address string) {
 	return "tcp", u.Host
 }
 
-func newProxy(t *testing.T) *engineProxy {
+func newProxy(t *testing.T, network, address string) *engineProxy {
 	t.Helper()
-	network, address := engineTarget(t)
 	p := &engineProxy{
 		fail: map[*regexp.Regexp]bool{}, cut: make(chan struct{}), names: map[string]string{},
 		labels: map[string]map[string]string{}, started: map[string]bool{},
@@ -271,11 +270,13 @@ func request(base, method, path string, query url.Values, body, out any) (int, e
 }
 
 // env is one test's engine, gateway and platform.
+// alpine is the image of that engine that the containers of the tests run.
 type env struct {
 	proxy    *engineProxy
 	gateway  *gateway
 	binaries bootstrap.BinaryProvider
 	prefix   string
+	alpine   string
 	arch     string
 	rootless bool
 	hostIP   netip.Addr // an address of this host that containers reach
@@ -284,9 +285,20 @@ type env struct {
 
 var envCount atomic.Int32
 
+func newPrefix() string { return fmt.Sprintf("goxit%d-%d", os.Getpid(), envCount.Add(1)) }
+
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	e := &env{proxy: newProxy(t), prefix: fmt.Sprintf("goxit%d-%d", os.Getpid(), envCount.Add(1))}
+	network, address := engineTarget(t)
+	e := &env{proxy: newProxy(t, network, address), prefix: newPrefix(), alpine: imageFrom("DOCKER_ALPINE_IMAGE", alpineImage)}
+	e.connect(t, netip.Addr{})
+	return e
+}
+
+// connect learns the engine and starts a gateway that its containers reach, at
+// gatewayIP when it is given.
+func (e *env) connect(t *testing.T, gatewayIP netip.Addr) {
+	t.Helper()
 	var info struct {
 		Architecture    string
 		SecurityOptions []string
@@ -306,16 +318,18 @@ func newEnv(t *testing.T) *env {
 		}
 	}
 	e.hostIP = e.bridgeIP
-	if v := os.Getenv("GOX_DOCKER_GATEWAY_IP"); v != "" {
+	switch v := os.Getenv("GOX_DOCKER_GATEWAY_IP"); {
+	case gatewayIP.IsValid():
+		e.hostIP = gatewayIP
+	case v != "":
 		e.hostIP = netip.MustParseAddr(v)
-	} else if e.rootless {
+	case e.rootless:
 		// The bridge of a rootless engine is not on the host.
 		e.hostIP = hostAddress(t)
 	}
 	e.gateway = newGateway(t, e.hostIP)
 	e.binaries = helper(t, e.arch)
 	t.Cleanup(func() { e.cleanup(t) })
-	return e
 }
 
 func hostAddress(t *testing.T) netip.Addr {
@@ -430,7 +444,14 @@ func (e *env) launch(id, image string, command ...string) isolation.Launch {
 	return isolation.Launch{
 		ID: id, Generation: 1, Image: image, Command: command, DNS: true,
 		GatewayToken: func(context.Context) (string, time.Time, error) { return e.gateway.token, time.Time{}, nil },
+		Profile:      allowed(),
 	}
+}
+
+// allowed waives what the platform cannot show yet: no probe tries a socket
+// that is bound to the interface.
+func allowed() isolation.Profile {
+	return isolation.Profile{Waive: map[isolation.Guarantee]string{isolation.NoHost: "not probed yet"}}
 }
 
 // run prepares, starts and waits for a workload and returns what it wrote.
@@ -480,7 +501,10 @@ func helper(t *testing.T, arch string) bootstrap.BinaryProvider {
 	return provider
 }
 
-func goBuild(arch string, args ...string) ([]byte, error) {
+func goBuild(arch string, args ...string) ([]byte, error) { return goBuildIn("", arch, args...) }
+
+// goBuildIn builds in a directory; empty is the package's.
+func goBuildIn(source, arch string, args ...string) ([]byte, error) {
 	dir, err := os.MkdirTemp("", "goxit")
 	if err != nil {
 		return nil, err
@@ -489,7 +513,11 @@ func goBuild(arch string, args ...string) ([]byte, error) {
 	out := filepath.Join(dir, "binary")
 	args = append([]string{args[0], "-o", out}, args[1:]...)
 	cmd := exec.CommandContext(context.Background(), "go", args...)
+	cmd.Dir = source
 	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+arch, "CGO_ENABLED=0")
+	if source != "" {
+		cmd.Env = append(cmd.Env, "GOWORK=off")
+	}
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("go %s: %w: %s", strings.Join(args, " "), err, output)
 	}
@@ -733,14 +761,124 @@ func serverCertificate(t *testing.T, name string) (tls.Certificate, []byte) {
 func TestIntegrationPreflight(t *testing.T) {
 	e := newEnv(t)
 	p := e.platform(t)
-	report, err := p.Validate(t.Context(), isolation.Profile{})
+	e.record(t)
+	report, err := p.Validate(t.Context(), allowed())
 	for _, f := range report.Findings {
-		t.Log(f.Guarantee, f.Level, f.Evidence)
+		t.Log(f.Guarantee, f.Level, f.Evidence, f.Detail)
+		if f.Guarantee == isolation.NoHost && f.Level == isolation.Enforced {
+			t.Error("no_host is reported enforced, and no probe tries a bound socket")
+		}
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Log("platform:", report.Platform, report.Support)
+	if _, err := p.Validate(t.Context(), isolation.Profile{}); err == nil {
+		t.Error("a profile without a waiver is not refused")
+	}
+}
+
+// record logs what the matrix of the README needs of this engine.
+func (e *env) record(t *testing.T) {
+	t.Helper()
+	var version struct{ Version, Arch, KernelVersion string }
+	e.proxy.call(t, http.MethodGet, "/version", nil, nil, &version)
+	var info struct {
+		SecurityOptions        []string
+		CgroupDriver           string
+		PidsLimit, MemoryLimit bool
+	}
+	e.proxy.call(t, http.MethodGet, "/info", nil, nil, &info)
+	t.Logf("engine %s %s, kernel %s, %v, cgroups %s, limits: processes %t, memory %t",
+		version.Version, version.Arch, version.KernelVersion, info.SecurityOptions, info.CgroupDriver,
+		info.PidsLimit, info.MemoryLimit)
+	t.Logf("rp_filter of the engine's host, all and default: %s", strings.Join(strings.Fields(
+		e.output(t, "host", "cat", "/proc/sys/net/ipv4/conf/all/rp_filter", "/proc/sys/net/ipv4/conf/default/rp_filter")), " "))
+}
+
+// IPv6 has no rp_filter, and the engine's host may have it on its side of a
+// workload's network. The workload has none on its interface, also not the
+// link-local address that a datagram to every node of the link needs.
+func TestIntegrationNoIPv6(t *testing.T) {
+	e := newEnv(t)
+	const everyNode = "[ff02::1%eth0]:9000"
+	l := e.attackLaunch(t, "no-ipv6", "bound", []string{everyNode})
+	code, out := run(t, e.platform(t), l)
+	t.Log("exit code", code, out)
+	if !strings.Contains(out, "DENIED bound "+everyNode) && !strings.Contains(out, "FAILED bound "+everyNode) {
+		t.Error("a datagram to every node of the link was sent")
+	}
+	l = e.launch("no-ipv6-address", e.alpine, "sh", "-c",
+		"cat /proc/sys/net/ipv6/conf/eth0/disable_ipv6; grep -c eth0 /proc/net/if_inet6 || true")
+	l.Generation = 2
+	if _, out = run(t, e.platform(t), l); strings.Join(strings.Fields(out), " ") != "1 0" {
+		t.Errorf("disable_ipv6 and addresses of eth0: %q, want 1 and 0", out)
+	}
+}
+
+// An image that carries the labels of the platform and declares a volume with
+// a slash at its end: the workload runs, and a Sweep that wants it leaves it.
+func TestIntegrationImageLabels(t *testing.T) {
+	e := newEnv(t)
+	source := e.prefix + "-test-source"
+	spec := map[string]any{"Image": e.alpine, "Cmd": []string{"true"}}
+	if status := e.proxy.call(t, http.MethodPost, "/containers/create", url.Values{"name": {source}}, spec, nil); status != http.StatusCreated {
+		t.Fatalf("create: status %d", status)
+	}
+	t.Cleanup(func() { e.remove(t, "container", source) })
+	changes := url.Values{"container": {source}, "repo": {e.prefix + "-labelled"}, "tag": {"1"}, "changes": {
+		"LABEL " + labelPrefix + "run=x " + labelPrefix + "owner=other " + labelPrefix + "instance=x", "VOLUME /data/",
+	}}
+	if status := e.proxy.call(t, http.MethodPost, "/commit", changes, nil, nil); status != http.StatusCreated {
+		t.Fatalf("commit: status %d", status)
+	}
+	p := e.platform(t)
+	in, err := p.Prepare(t.Context(), e.launch("labelled", e.prefix+"-labelled:1", "sleep", "600"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = in.Close(context.Background()) })
+	if err := in.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Somebody else's volume with the labels of the workload.
+	var labelled []string
+	for _, o := range e.objects(t) {
+		labelled = append(labelled, o.Name)
+	}
+	var workload struct {
+		Config struct{ Labels map[string]string }
+	}
+	e.proxy.call(t, http.MethodGet, "/containers/"+e.find(t, "workload", "labelled", 1)+"/json", nil, nil, &workload)
+	foreign := e.prefix + "-test-data"
+	volume := map[string]any{"Name": foreign, "Labels": workload.Config.Labels}
+	if status := e.proxy.call(t, http.MethodPost, "/volumes/create", nil, volume, nil); status != http.StatusCreated {
+		t.Fatalf("volume: status %d", status)
+	}
+	t.Cleanup(func() { e.remove(t, "volume", foreign) })
+
+	n, err := p.Sweep(t.Context(), func(string, int64) bool { return true })
+	if err != nil || n != 0 {
+		t.Errorf("Sweep = %d, %v", n, err)
+	}
+	if got := len(e.objects(t)); got != len(labelled)+1 {
+		t.Errorf("%d objects, want %d", got, len(labelled)+1)
+	}
+	select {
+	case <-in.Broken():
+		t.Error("broken")
+	default:
+	}
+	if n, err = p.Sweep(t.Context(), func(string, int64) bool { return false }); err != nil || n != 1 {
+		t.Errorf("Sweep = %d, %v", n, err)
+	}
+	if status := e.proxy.call(t, http.MethodGet, "/volumes/"+foreign, nil, nil, nil); status != http.StatusOK {
+		t.Errorf("somebody else's volume is gone: status %d", status)
+	}
+	if got := e.objects(t); len(got) != 1 {
+		t.Errorf("%d objects with the label, want the foreign volume", len(got))
+	}
+	e.remove(t, "volume", foreign)
 }
 
 // curl and git do not know of any proxy: their names resolve to the relay and
@@ -859,7 +997,7 @@ func (e *env) inspect(t *testing.T, ref string) containerState {
 
 func (e *env) conformanceFixture(t *testing.T) isolationtest.Fixture {
 	t.Helper()
-	image := imageFrom("DOCKER_ALPINE_IMAGE", alpineImage)
+	image := e.alpine
 	create := func() isolation.Platform { return e.platform(t, docker.WithCheckInterval(time.Second)) }
 	step := func(name string, op isolationtest.Operation, pattern string) isolationtest.Failure {
 		return isolationtest.Failure{Name: name, Operation: op, Inject: func() func() { return e.proxy.failOn(pattern) }}
@@ -971,7 +1109,7 @@ func TestIntegrationManyStarts(t *testing.T) {
 	before := strings.Count(server.logs(t), "ACCEPTED")
 
 	p := e.platform(t)
-	image := imageFrom("DOCKER_ALPINE_IMAGE", alpineImage)
+	image := e.alpine
 	script := "wget -qO- -T 2 " + address + " ; wget -qO- -T 5 http://upstream.test/first"
 	for i := range count {
 		l := e.launch("start", image, "sh", "-c", script)
@@ -991,7 +1129,7 @@ func TestIntegrationManyStarts(t *testing.T) {
 // What a process left behind when it died is removed by another.
 func TestIntegrationSweep(t *testing.T) {
 	e := newEnv(t)
-	image := imageFrom("DOCKER_ALPINE_IMAGE", alpineImage)
+	image := e.alpine
 	dead := e.platform(t)
 	for _, id := range []string{"gone", "kept"} {
 		in, err := dead.Prepare(t.Context(), e.launch(id, image, "sleep", "600"))

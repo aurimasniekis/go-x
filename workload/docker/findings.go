@@ -52,6 +52,27 @@ func (f findings) config(g isolation.Guarantee, detail string) {
 	f.add(g, isolation.Enforced, isolation.ByConfig, detail)
 }
 
+// worsen adds what from found missing or partial.
+func (f findings) worsen(from findings) {
+	for g, worse := range from {
+		if !worse.missing && !worse.partial {
+			continue
+		}
+		e := f.of(g)
+		e.missing, e.partial = e.missing || worse.missing, e.partial || worse.partial
+		for _, by := range worse.by {
+			if !slices.Contains(e.by, by) {
+				e.by = append(e.by, by)
+			}
+		}
+		for _, detail := range worse.details {
+			if !slices.Contains(e.details, detail) {
+				e.details = append(e.details, detail)
+			}
+		}
+	}
+}
+
 // probed adds what a probe showed. A prohibited target that was reached is a
 // violation also without a control.
 func (f findings) probed(out probe.Output) {

@@ -1,5 +1,13 @@
 package docker
 
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+)
+
 // The parts of the Engine API types that the package uses.
 
 type engineInfo struct {
@@ -11,6 +19,10 @@ type engineInfo struct {
 	OperatingSystem string
 	KernelVersion   string
 	SecurityOptions []string
+	DefaultRuntime  string
+	PidsLimit       bool
+	MemoryLimit     bool
+	SwapLimit       bool
 }
 
 type imageInspect struct {
@@ -23,6 +35,7 @@ type imageInspect struct {
 		Cmd        []string
 		Volumes    map[string]struct{}
 		Labels     map[string]string
+		User       string
 	}
 }
 
@@ -66,6 +79,76 @@ type hostConfig struct {
 	ExtraHosts        []string          `json:",omitempty"`
 	Links             []string          `json:",omitempty"`
 	Sysctls           map[string]string `json:",omitempty"`
+	Tmpfs             map[string]string `json:",omitempty"`
+	LogConfig         *logConfig        `json:",omitempty"`
+	PidsLimit         *int64            `json:",omitempty"`
+	Memory            int64             `json:",omitempty"`
+	MemorySwap        int64             `json:",omitempty"`
+	// The engine's own choices, read back only.
+	Runtime       string   `json:",omitempty"`
+	MaskedPaths   []string `json:",omitempty"`
+	ReadonlyPaths []string `json:",omitempty"`
+}
+
+type logConfig struct {
+	Type   string
+	Config map[string]string
+}
+
+// inspectedHost is the host configuration as the engine holds it.
+type inspectedHost struct {
+	hostConfig
+	// others are the settings that the platform does not know and that are
+	// not empty.
+	others []string
+}
+
+// harmless says whether the platform does not set a setting and it changes
+// nothing of what a workload reaches.
+func harmless(name string) bool {
+	switch name {
+	case "ShmSize", "Ulimits", "ConsoleSize", "Dns", "DnsSearch":
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON reads the settings and notes those that the platform does not
+// understand.
+func (h *inspectedHost) UnmarshalJSON(content []byte) error {
+	var all map[string]any
+	if err := errors.Join(json.Unmarshal(content, &h.hostConfig), json.Unmarshal(content, &all)); err != nil {
+		return fmt.Errorf("docker: host settings: %w", err)
+	}
+	known := reflect.TypeFor[hostConfig]()
+	h.others = nil
+	for name, value := range all {
+		if _, ok := known.FieldByName(name); ok || harmless(name) || empty(value) {
+			continue
+		}
+		h.others = append(h.others, name)
+	}
+	slices.Sort(h.others)
+	return nil
+}
+
+// empty reports whether a setting asks for nothing.
+func empty(v any) bool {
+	switch v := v.(type) {
+	case nil:
+		return true
+	case bool:
+		return !v
+	case float64:
+		return v == 0
+	case string:
+		return v == ""
+	case []any:
+		return !slices.ContainsFunc(v, func(x any) bool { return !empty(x) })
+	case map[string]any:
+		return len(v) == 0
+	}
+	return false
 }
 
 type restartPolicy struct {
@@ -111,8 +194,9 @@ type containerInspect struct {
 	}
 	Config struct {
 		Labels map[string]string
+		User   string
 	}
-	HostConfig      hostConfig
+	HostConfig      inspectedHost
 	Mounts          []mountPoint
 	NetworkSettings struct {
 		Networks map[string]struct {

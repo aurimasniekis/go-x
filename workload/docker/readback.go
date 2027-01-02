@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -79,6 +80,11 @@ func (p *Platform) checkNetwork(v *violations, s *sandbox, n networkInspect) {
 	for option, value := range isolatedOptions() {
 		v.add(n.Options[option] == value, isolation.NoHost, "the workload's network is not in isolated gateway mode")
 	}
+	for option := range n.Options {
+		_, ours := isolatedOptions()[option]
+		v.add(ours || option == "com.docker.network.driver.mtu", isolation.NoHost,
+			"the workload's network has an option that the platform does not know")
+	}
 	v.add(len(n.IPAM.Config) == 1 && n.IPAM.Config[0].Subnet == s.subnet.String(), isolation.NoNeighbours,
 		"the workload's network has another subnet")
 	for _, c := range n.IPAM.Config {
@@ -90,24 +96,58 @@ func (p *Platform) checkNetwork(v *violations, s *sandbox, n networkInspect) {
 	}
 }
 
+// maskedPaths are paths that Docker hides from a container, among others.
+func maskedPaths() []string { return []string{"/proc/kcore", "/proc/keys", "/sys/firmware"} }
+
+// readonlyPaths are paths that Docker gives a container read-only, among
+// others.
+func readonlyPaths() []string { return []string{"/proc/sys", "/proc/sysrq-trigger"} }
+
+func hasAll(have, want []string) bool {
+	return !slices.ContainsFunc(want, func(w string) bool { return !slices.Contains(have, w) })
+}
+
 // checkContainer is what every container of a workload must be.
-func checkContainer(v *violations, role string, c containerInspect) {
+func (p *Platform) checkContainer(v *violations, s *sandbox, role, user string, c containerInspect) {
 	h := c.HostConfig
+	v.add(len(h.others) == 0, isolation.NoHost,
+		"the "+role+" has settings that the platform does not know: "+clean(strings.Join(h.others, ", ")))
+	v.add(h.Runtime == "" || h.Runtime == "runc" || h.Runtime == "io.containerd.runc.v2", isolation.NoHost,
+		"the "+role+" has another runtime than runc")
+	v.add(hasAll(h.MaskedPaths, maskedPaths()) && hasAll(h.ReadonlyPaths, readonlyPaths()), isolation.NoHost,
+		"the "+role+" has paths of the kernel unprotected")
+	v.add(len(h.GroupAdd) == 0, isolation.NoHost, "the "+role+" has added groups")
+	v.add(len(h.Tmpfs) == 0, isolation.NoHost, "the "+role+" has mounts")
+	v.add(c.Config.User == user, isolation.NoHost, "the "+role+" runs as another user")
+	var processes int64
+	if h.PidsLimit != nil {
+		processes = max(*h.PidsLimit, 0)
+	}
+	v.add(processes == s.limits.processes, isolation.NoHost, "the "+role+" has another limit on processes")
+	want := p.logConfig()
+	logs := h.LogConfig != nil && h.LogConfig.Type == want.Type
+	for name, value := range want.Config {
+		logs = logs && h.LogConfig.Config[name] == value
+	}
+	v.add(logs, isolation.NoHost, "the "+role+" keeps its output otherwise")
 	v.add(!h.Privileged, isolation.NoRawSockets, "the "+role+" is privileged")
 	v.add(len(h.CapAdd) == 0, isolation.NoRawSockets, "the "+role+" has added capabilities")
 	v.add(slices.ContainsFunc(h.CapDrop, func(s string) bool { return strings.EqualFold(s, "ALL") }),
 		isolation.NoRawSockets, "the "+role+" has not dropped all capabilities")
-	noNewPrivileges := false
+	noNewPrivileges, profile := false, false
 	for _, o := range h.SecurityOpt {
 		switch o {
 		case "no-new-privileges", "no-new-privileges:true", "no-new-privileges=true":
 			noNewPrivileges = true
+		case "seccomp=" + p.seccomp:
+			profile = true
 		default:
 			// seccomp=..., apparmor=..., label=..., systempaths=...
 			v.add(false, isolation.NoVsock, "the "+role+" has another security option")
 		}
 	}
 	v.add(noNewPrivileges, isolation.FixedNetwork, "the "+role+" can gain privileges")
+	v.add(profile, isolation.NoVsock, "the "+role+" does not have the platform's seccomp profile")
 	v.add(c.AppArmorProfile != "unconfined", isolation.NoVsock, "the "+role+" is not confined by AppArmor")
 	v.add(h.PidMode == "", isolation.NoHost, "the "+role+" shares a process namespace")
 	v.add(h.IpcMode != "host" && !strings.HasPrefix(h.IpcMode, "container:"), isolation.NoHost,
@@ -119,7 +159,7 @@ func checkContainer(v *violations, role string, c containerInspect) {
 		"the "+role+" has devices")
 	v.add(len(h.Binds) == 0 && len(h.VolumesFrom) == 0, isolation.NoHost, "the "+role+" has mounts of the host")
 	for _, m := range c.Mounts {
-		v.add(m.Type == "volume" || m.Type == "tmpfs", isolation.NoHost, "the "+role+" mounts something of the host")
+		v.add(m.Type == "volume", isolation.NoHost, "the "+role+" mounts something of the host")
 	}
 	v.add(len(h.PortBindings) == 0 && !h.PublishAllPorts, isolation.NoHost, "the "+role+" publishes ports")
 	v.add(len(h.ExtraHosts) == 0 && len(h.Links) == 0, isolation.NoForeignDNS, "the "+role+" has extra hosts")
@@ -133,10 +173,10 @@ func networks(c containerInspect) []string {
 }
 
 func (p *Platform) checkRelay(v *violations, s *sandbox, c containerInspect) {
-	checkContainer(v, "relay", c)
-	for name, value := range relaySysctls() {
-		v.add(c.HostConfig.Sysctls[name] == value, isolation.NoRouting, "the relay may forward packets")
-	}
+	p.checkContainer(v, s, "relay", helperUser, c)
+	v.add(maps.Equal(c.HostConfig.Sysctls, relaySysctls()), isolation.NoRouting,
+		"the relay may forward packets, or has other kernel settings")
+	v.add(c.HostConfig.Memory == 0, isolation.FailsClosed, "the relay has a memory limit")
 	v.add(c.State.Running, isolation.FailsClosed, "the relay does not run")
 	want := []string{p.uplink, s.network}
 	slices.Sort(want)
@@ -147,7 +187,10 @@ func (p *Platform) checkRelay(v *violations, s *sandbox, c containerInspect) {
 }
 
 func (p *Platform) checkHolder(v *violations, s *sandbox, c containerInspect) {
-	checkContainer(v, "holder", c)
+	p.checkContainer(v, s, "holder", helperUser, c)
+	v.add(len(c.HostConfig.Sysctls) == 0, isolation.NoRouting, "the holder has kernel settings")
+	v.add(slices.Equal(c.HostConfig.DNSSearch, []string{"."}), isolation.NoForeignDNS,
+		"the holder has search domains")
 	v.add(c.State.Running, isolation.FailsClosed, "the holder does not run")
 	v.add(slices.Equal(networks(c), []string{s.network}), isolation.FixedNetwork,
 		"the holder is on another network than the workload's")
@@ -157,7 +200,9 @@ func (p *Platform) checkHolder(v *violations, s *sandbox, c containerInspect) {
 }
 
 func (p *Platform) checkWorkload(v *violations, s *sandbox, c containerInspect) {
-	checkContainer(v, "workload", c)
+	p.checkContainer(v, s, "workload", s.user, c)
+	v.add(len(c.HostConfig.Sysctls) == 0, isolation.NoRouting, "the workload has kernel settings")
+	v.add(c.HostConfig.Memory == s.limits.memory, isolation.NoHost, "the workload has another memory limit")
 	v.add(c.HostConfig.NetworkMode == "container:"+s.holderID, isolation.FixedNetwork,
 		"the workload is not in the holder's network namespace")
 	v.add(c.Image == s.image, isolation.VerifiedFirst, "the workload has another image")
@@ -165,16 +210,25 @@ func (p *Platform) checkWorkload(v *violations, s *sandbox, c containerInspect) 
 		if m.Type != "volume" {
 			continue // refused above
 		}
-		injected := slices.ContainsFunc(s.mounts, func(x mount) bool { return x.Target == m.Destination })
+		// The engine cleans the path of a volume that the image declares.
+		at := path.Clean(m.Destination)
+		injected := slices.ContainsFunc(s.mounts, func(x mount) bool { return x.Target == at })
 		if injected {
 			v.add(m.Name == s.filesVolume && !m.RW, isolation.NoHost, "an injected file is from elsewhere")
 			continue
 		}
-		_, declared := s.volumes[m.Destination]
+		declared := false
+		for volume := range s.volumes {
+			declared = declared || path.Clean(volume) == at
+		}
 		v.add(declared && m.Name != s.filesVolume && m.Name != s.relayVolume, isolation.NoHost,
 			"the workload has a mount that nobody asked for")
 	}
 }
+
+// hostGap is why network.no_host is not enforced: no probe of this version
+// tries it.
+const hostGap = "not probed: a socket bound to the interface reaches the engine's host by UDP where rp_filter is 0 there"
 
 // configured adds what the configuration, read back without violations, shows.
 func (p *Platform) configured(f findings, e engine) {
@@ -193,19 +247,14 @@ func (p *Platform) configured(f findings, e engine) {
 	}
 	f.config(isolation.NoForeignDNS, "read back: the relay is the only DNS server, on an internal network")
 	f.config(isolation.NoRawSockets, "read back: all capabilities dropped, none added")
-	switch {
-	case !e.seccomp:
-		f.add(isolation.NoVsock, isolation.Missing, isolation.ByConfig, "the engine has no built-in seccomp profile")
-	case e.vm && (!e.versionKnown || !e.version.atLeast(p.minimumVM)):
-		f.add(isolation.NoVsock, isolation.Partial, isolation.ByVersion,
-			"an engine in a virtual machine needs "+p.minimumVM.String()+" to block the 32-bit system call")
-	default:
-		detail := "read back: the built-in seccomp profile of the engine applies"
-		if !e.versionKnown || !e.version.atLeast(version{major: 29, minor: 8}) {
-			detail += "; before 29.8.0 it does not cover the 32-bit system call"
-		}
-		f.config(isolation.NoVsock, detail)
+	// The engine has seccomp: a preflight refuses one without.
+	if p.sockets32 {
+		f.add(isolation.NoVsock, isolation.Partial, isolation.ByConfig,
+			"32-bit sockets are allowed, and with them a vsock socket through socketcall (With32BitSockets)")
+	} else {
+		f.config(isolation.NoVsock, "read back: the platform's seccomp profile allows no vsock socket and no socketcall")
 	}
+	f.add(isolation.NoHost, isolation.Partial, isolation.ByConfig, hostGap)
 	f.config(isolation.NoRouting, "read back: forwarding is off in the relay")
 	f.config(isolation.FixedNetwork, "read back: no capability to change the shared network namespace")
 	f.config(isolation.ArrivalIdentity, "read back: one relay, with its own token, for one workload on one network")

@@ -64,7 +64,11 @@ func (p *Platform) image(ctx context.Context, ref string) (imageInspect, error) 
 // helperImage returns the image of the helper binary for the engine, importing
 // it when it is not there. The image is named after the content and kept.
 func (p *Platform) helperImage(ctx context.Context, e engine) (string, error) {
-	artifact, err := p.binaries.Resolve(ctx, bootstrap.Target{OS: "linux", Arch: e.arch})
+	call, cancel := context.WithTimeout(ctx, p.callTimeout)
+	defer cancel()
+	artifact, err := bounded(call, func() (bootstrap.Artifact, error) {
+		return p.binaries.Resolve(call, bootstrap.Target{OS: "linux", Arch: e.arch})
+	}, nil)
 	if err != nil {
 		return "", fmt.Errorf("docker: helper binary for linux/%s: %w", e.arch, err)
 	}

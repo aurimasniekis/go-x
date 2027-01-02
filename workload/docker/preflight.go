@@ -27,6 +27,7 @@ type preflight struct {
 	findings      findings
 	// control is what the prohibited targets gave from ordinary containers.
 	control []probe.Observation
+	limits  limits
 }
 
 func (p *Platform) reportOf(pf *preflight, f findings, profile isolation.Profile) isolation.Report {
@@ -68,6 +69,26 @@ func (p *Platform) Validate(ctx context.Context, profile isolation.Profile) (iso
 	return r, nil
 }
 
+// limitsOn says what of the configured limits an engine takes. A limit that
+// the caller asked for and the engine cannot set is refused; the default limit
+// on processes is left out there, and said so.
+func (p *Platform) limitsOn(e engine) (limits, error) {
+	l := limits{processes: p.processes, memory: p.memory, swap: e.swap}
+	if l.processes > 0 && !e.pids {
+		if p.processesSet {
+			return l, refusedEngine(e.String(), "the engine cannot limit the number of processes",
+				"give the engine control of the pids cgroup, or leave WithProcessLimit out")
+		}
+		p.log.Warn("docker: this engine cannot limit the number of processes of a workload", "engine", e.String())
+		l.processes = 0
+	}
+	if l.memory > 0 && !e.memory {
+		return l, refusedEngine(e.String(), "the engine cannot limit memory",
+			"give the engine control of the memory cgroup, or leave WithMemoryLimit out")
+	}
+	return l, nil
+}
+
 // preflight tries the engine, one at a time. With reuse it returns an earlier
 // result for the same engine and version that is young enough.
 func (p *Platform) preflight(ctx context.Context, reuse bool) (*preflight, error) {
@@ -93,6 +114,16 @@ func (p *Platform) preflight(ctx context.Context, reuse bool) (*preflight, error
 	if p.support(e) == isolation.Unsupported {
 		return nil, refusedEngine(e.String(), "only Linux engines on amd64 or arm64 are supported",
 			"use a Linux engine")
+	}
+	// The platform passes its own profile; without seccomp nothing applies it.
+	if !e.seccomp {
+		return nil, violations{{
+			Guarantee: isolation.NoVsock, Reason: "the engine has no seccomp",
+			Remedy: "use an engine and a kernel with seccomp",
+		}}.refuse(e.String())
+	}
+	if pf.limits, err = p.limitsOn(e); err != nil {
+		return nil, err
 	}
 	if err := p.try(ctx, pf); err != nil {
 		return nil, err
@@ -146,7 +177,9 @@ func (p *Platform) try(ctx context.Context, pf *preflight) (err error) {
 	// The objects of a workload, as Prepare makes them.
 	box := &sandbox{set: set}
 	w := plan{image: pf.helper, argv: []string{binaryPath, "hold"}, ports: []uint16{80}}
-	if err := p.build(ctx, pf.helper, box, w, []byte("preflight")); err != nil {
+	w.runsAs = helperUser
+	w.user = helperUser
+	if err := p.build(ctx, pf, box, w, []byte("preflight")); err != nil {
 		return err
 	}
 	v, err := p.readBack(ctx, box, unstarted)
@@ -162,7 +195,7 @@ func (p *Platform) try(ctx context.Context, pf *preflight) (err error) {
 		Required:   relayTargets(box.relayIP, w.ports, true),
 		Prohibited: append(fixedTargets(pf.uplinkGateway), canaries.targets...),
 	}
-	shared := hardened()
+	shared := p.hardened(pf.limits)
 	shared.NetworkMode = "container:" + box.holderID
 	sandboxed, err := p.probeUntil(ctx, box, probeRun{set: set, helper: pf.helper, host: shared, box: box}, inside,
 		func(out probe.Output) bool {
@@ -222,6 +255,7 @@ func (p *Platform) probeUntil(ctx context.Context, s *sandbox, r probeRun, in pr
 type canaries struct {
 	set     objectSet
 	helper  string
+	limits  limits
 	outside string // an ordinary network
 	near    string // an isolated network, like another workload's
 	targets []probe.Target
@@ -237,7 +271,7 @@ func canaryTargets(name string, address netip.Addr, tcp, udp isolation.Guarantee
 }
 
 func (p *Platform) canaries(ctx context.Context, set objectSet, pf *preflight) (*canaries, error) {
-	c := &canaries{set: set, helper: pf.helper, outside: set.name("outside"), near: set.name("near")}
+	c := &canaries{set: set, helper: pf.helper, limits: pf.limits, outside: set.name("outside"), near: set.name("near")}
 
 	// IPv6 is tried; an engine that cannot have it gives no evidence for it.
 	var random [5]byte
@@ -303,7 +337,7 @@ func (p *Platform) canary(ctx context.Context, c *canaries, role, network string
 	if err != nil {
 		return fmt.Errorf("docker: canary configuration: %w", err)
 	}
-	hc := hardened()
+	hc := p.hardened(c.limits)
 	hc.NetworkMode = network
 	hc.Sysctls = relaySysctls()
 	id, err := p.createContainer(ctx, c.set, role, containerCreate{

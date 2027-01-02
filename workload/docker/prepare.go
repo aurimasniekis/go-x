@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-x/workload/bootstrap"
 	"github.com/aurimasniekis/go-x/workload/isolation"
@@ -29,6 +31,10 @@ func invalid(format string, args ...any) error {
 func (p *Platform) checkLaunch(l isolation.Launch) ([]uint16, error) {
 	if l.ID == "" || len(l.ID) > 256 || strings.ContainsRune(l.ID, 0) || l.Generation < 0 {
 		return nil, invalid("the ID has to be 1 to 256 bytes and the generation not negative")
+	}
+	// The API is JSON, which would change what is not UTF-8.
+	if !validText(l) {
+		return nil, invalid("the ID, environment, command, directory, user and paths have to be UTF-8")
 	}
 	if _, err := imagePath(l.Image); err != nil {
 		return nil, err
@@ -75,6 +81,17 @@ func (p *Platform) checkLaunch(l isolation.Launch) ([]uint16, error) {
 	return ports, nil
 }
 
+func validText(l isolation.Launch) bool {
+	text := slices.Concat([]string{l.ID, l.Image, l.WorkDir, l.User}, l.Wrap, l.Command)
+	for name, value := range l.Env {
+		text = append(text, name, value)
+	}
+	for _, in := range l.Inject {
+		text = append(text, in.Path)
+	}
+	return !slices.ContainsFunc(text, func(s string) bool { return !utf8.ValidString(s) })
+}
+
 // plan reads the image and puts the workload's container together.
 func (p *Platform) plan(ctx context.Context, l isolation.Launch, ports []uint16) (plan, error) {
 	img, err := p.image(ctx, l.Image)
@@ -97,6 +114,7 @@ func (p *Platform) plan(ctx context.Context, l isolation.Launch, ports []uint16)
 		image: img.ID, volumes: img.Config.Volumes,
 		target: isolation.Target{OS: img.Os, Arch: img.Architecture, Variant: img.Variant},
 		argv:   argv, env: env, workDir: l.WorkDir, user: l.User, readOnly: l.ReadOnly,
+		runsAs: cmp.Or(l.User, img.Config.User),
 		inject: l.Inject, ports: ports, subnet: l.Subnet.Masked(),
 	}, nil
 }
@@ -110,7 +128,10 @@ func (p *Platform) plan(ctx context.Context, l isolation.Launch, ports []uint16)
 //
 // It returns an [*isolation.RefusedError] when a check does not pass
 // l.Profile, [ErrExists], [ErrInvalidLaunch], [ErrGatewayToken] or an
-// [*EngineError]. A Prepare that fails removes what it created.
+// [*EngineError]. A Prepare that fails removes what it created, and nothing
+// else. It does not wait for Launch.GatewayToken or Injection.Open, or for a
+// body that they give, beyond ctx and the call timeout; a panic of theirs is
+// an error.
 func (p *Platform) Prepare(ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("docker: prepare: %w", err)
@@ -127,11 +148,18 @@ func (p *Platform) Prepare(ctx context.Context, l isolation.Launch) (isolation.I
 	if taken {
 		return nil, fmt.Errorf("%w: generation %d", ErrExists, l.Generation)
 	}
+	// Released also when code of the caller unwinds this goroutine.
+	prepared := false
+	defer func() {
+		if !prepared {
+			p.release(key)
+		}
+	}()
 	in, err := p.prepare(ctx, l, ports, key)
 	if err != nil {
-		p.release(key)
 		return nil, err
 	}
+	prepared = true
 	return in, nil
 }
 
@@ -151,7 +179,9 @@ func (p *Platform) prepare(ctx context.Context, l isolation.Launch, ports []uint
 		return nil, fmt.Errorf("docker: preflight: %w", err)
 	}
 	set := p.objects(key)
-	existing, err := p.list(ctx, set.labels)
+	existing, err := p.list(ctx, map[string]string{
+		labelID: key.id, labelGeneration: set.labels[labelGeneration],
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -169,18 +199,19 @@ func (p *Platform) prepare(ctx context.Context, l isolation.Launch, ports []uint
 
 	s := &sandbox{set: set}
 	in := newInstance(p, key, s, pf, ports) //nolint:contextcheck // the instance outlives the context of Prepare
+	// What this call made is removed unless it returns the instance; it does
+	// not depend on err, which a panic leaves unset.
+	prepared := false
 	defer func() {
-		if err == nil {
+		if prepared {
 			return
 		}
-		in.stopWork()
-		// Without its network nothing was created, and the name may belong to
-		// somebody else.
-		if s.networkID != "" || !errors.Is(err, ErrExists) {
-			err = errors.Join(err, p.remove(ctx, set))
-		}
+		in.end()
+		in.endStop()
+		err = errors.Join(err, p.remove(ctx, set))
+		in.drain()
 	}()
-	if err := p.build(ctx, pf.helper, s, w, token); err != nil {
+	if err := p.build(ctx, pf, s, w, token); err != nil {
 		return nil, err
 	}
 	out, err := in.check(ctx)
@@ -211,6 +242,9 @@ func (p *Platform) prepare(ctx context.Context, l isolation.Launch, ports []uint
 	f := findings{}
 	p.configured(f, pf.engine)
 	f.probed(out)
+	// What the preflight disproved on this engine stays disproved, also when
+	// the profile waives it.
+	f.worsen(pf.findings)
 	in.report = p.reportOf(pf, f, l.Profile)
 	if err := in.report.Check(l.Profile); err != nil {
 		return nil, fmt.Errorf("docker: prepare: %w", err)
@@ -221,6 +255,7 @@ func (p *Platform) prepare(ctx context.Context, l isolation.Launch, ports []uint
 	if !expires.IsZero() {
 		in.work(func(ctx context.Context) { in.renew(ctx, l.GatewayToken, expires) })
 	}
+	prepared = true
 	return in, nil
 }
 
@@ -245,7 +280,7 @@ func (p *Platform) withoutDNS(ctx context.Context, s *sandbox, ports []uint16) e
 // check probes from the workload's network namespace until the relay is
 // accepted, and judges the probe against the controls of the preflight.
 func (in *instance) check(ctx context.Context) (probe.Output, error) {
-	shared := hardened()
+	shared := in.p.hardened(in.pf.limits)
 	shared.NetworkMode = "container:" + in.box.holderID
 	input := probe.Input{
 		Required:   relayTargets(in.box.relayIP, in.ports, in.dns),

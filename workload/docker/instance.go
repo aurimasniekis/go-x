@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aurimasniekis/go-x/backoff"
 	"github.com/aurimasniekis/go-x/workload/isolation"
 )
 
@@ -23,18 +24,23 @@ type instance struct {
 	report isolation.Report
 
 	// with calls its argument with the context of the instance, which ends when
-	// the instance is closed. work does so in a goroutine of tasks.
-	with  func(func(context.Context))
-	work  func(func(context.Context))
-	end   context.CancelFunc
-	ended <-chan struct{}
-	tasks sync.WaitGroup
+	// the instance is closed. work does so in a goroutine of tasks, and stop
+	// in one with the context of the attempts to stop a broken workload, which
+	// ends only when the workload is removed.
+	with    func(func(context.Context))
+	work    func(func(context.Context))
+	stop    func(func(context.Context))
+	end     context.CancelFunc
+	endStop context.CancelFunc
+	ended   <-chan struct{}
+	tasks   sync.WaitGroup
 
 	op       sync.Mutex // one Start or Close at a time
 	starting sync.Mutex // held while the process is started or stopped
 
 	mu      sync.Mutex // guards what follows
 	started bool
+	closing bool // the objects are being removed
 	closed  bool
 	reason  error // why the isolation broke
 	broken  chan struct{}
@@ -46,12 +52,14 @@ type instance struct {
 func newInstance(p *Platform, key workload, s *sandbox, pf *preflight, ports []uint16) *instance {
 	// The instance outlives the context of Prepare.
 	life, end := context.WithCancel(context.Background())
+	stopping, endStop := context.WithCancel(context.Background())
 	in := &instance{
 		p: p, key: key, box: s, pf: pf, ports: ports, dns: true,
-		end: end, ended: life.Done(), broken: make(chan struct{}), done: make(chan struct{}),
+		end: end, endStop: endStop, ended: life.Done(), broken: make(chan struct{}), done: make(chan struct{}),
 	}
 	in.with = func(call func(context.Context)) { call(life) }
 	in.work = func(task func(context.Context)) { in.tasks.Go(func() { task(life) }) }
+	in.stop = func(task func(context.Context)) { in.tasks.Go(func() { task(stopping) }) }
 	return in
 }
 
@@ -64,10 +72,18 @@ func (in *instance) ending() bool {
 	}
 }
 
-// stopWork ends the goroutines of the instance and waits for them.
-func (in *instance) stopWork() {
-	in.end()
-	in.tasks.Wait()
+// drain waits for the goroutines of the instance, which have been told to end,
+// but no longer than a call of the engine may take.
+func (in *instance) drain() {
+	ended := make(chan struct{})
+	go func() {
+		in.tasks.Wait()
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-in.p.clock.After(in.p.callTimeout):
+	}
 }
 
 // Report implements [isolation.Instance].
@@ -228,56 +244,82 @@ func (in *instance) Wait(ctx context.Context) (int, error) {
 // Broken implements [isolation.Instance].
 func (in *instance) Broken() <-chan struct{} { return in.broken }
 
-// breakWith closes Broken and stops the workload in the background.
-func (in *instance) breakWith(why string) {
+// breakWith closes Broken and stops the workload in the background. It does
+// neither, and returns false, while the instance is removing its objects.
+func (in *instance) breakWith(why string) bool {
 	in.mu.Lock()
 	defer in.mu.Unlock()
+	if in.closing {
+		return false
+	}
 	if in.closed || in.finished() || in.reason != nil || in.ending() {
-		return
+		return true
 	}
 	reason := fmt.Errorf("%w: %s", isolation.ErrBroken, clean(why))
 	in.reason = reason
 	close(in.broken)
 	in.p.log.Warn("docker: isolation broken", "workload", in.key.id, "generation", in.key.generation, "reason", clean(why))
-	in.work(func(ctx context.Context) { in.stopBroken(context.WithoutCancel(ctx), reason) })
+	in.stop(func(ctx context.Context) { in.stopBroken(ctx, reason) })
+	return true
 }
 
-// stopAttempts is how often stopping a broken workload is tried.
+// stopAttempts is how often stopping a broken workload is tried before
+// [isolation.Instance] Wait says that it is not confirmed. The attempts go on
+// after that.
 const stopAttempts = 3
 
-// stopBroken kills the workload and reports whether it stopped. It goes on
-// when the instance is closed in the meantime.
-func (in *instance) stopBroken(ctx context.Context, reason error) {
+// stopPolicy is the wait between the attempts.
+func stopPolicy() backoff.Policy { return backoff.Policy{Base: time.Second, Max: 30 * time.Second} }
+
+// afterStart waits for a start that is under way. None begins later: the
+// reason of the break is set.
+func (in *instance) afterStart() {
 	in.starting.Lock()
-	defer in.starting.Unlock()
-	code, err := 0, error(nil)
-	for attempt := range stopAttempts {
-		if attempt > 0 {
-			<-in.p.clock.After(time.Second)
+	defer in.starting.Unlock() //nolint:gocritic // taking the lock is the wait
+}
+
+// stopBroken kills the workload until it has stopped or the instance is
+// closed.
+func (in *instance) stopBroken(ctx context.Context, reason error) {
+	in.afterStart()
+	for attempt := 1; ; attempt++ {
+		code, err := in.kill(ctx)
+		in.mu.Lock()
+		switch {
+		case err == nil:
+			in.finishLocked(code, reason)
+		case attempt >= stopAttempts || ctx.Err() != nil:
+			in.finishLocked(-1, fmt.Errorf("%w: %w: %w", reason, isolation.ErrStopUnconfirmed, err))
 		}
-		// The inspection says whether it worked.
-		_ = in.p.api.mutate(ctx, http.MethodPost, "/containers/"+in.box.workloadID+"/kill", nil, nil, nil)
-		var c containerInspect
-		c, err = in.p.inspect(ctx, in.box.workloadID)
-		if isStatus(err, http.StatusNotFound) {
-			err = nil
-			break
-		}
-		if err == nil && c.State.Running {
-			err = &EngineError{Op: "kill", Message: "the workload still runs"}
-		}
+		in.mu.Unlock()
 		if err == nil {
-			code = c.State.ExitCode
-			break
+			if attempt > stopAttempts {
+				in.p.log.Info("docker: the broken workload is stopped now", "workload", in.key.id)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-in.p.clock.After(stopPolicy().Delay(attempt, nil)):
 		}
 	}
-	in.mu.Lock()
-	defer in.mu.Unlock()
-	if err != nil {
-		in.finishLocked(-1, fmt.Errorf("%w: %w: %w", reason, isolation.ErrStopUnconfirmed, err))
-		return
+}
+
+// kill kills the workload and reports the exit code once it does not run.
+func (in *instance) kill(ctx context.Context) (int, error) {
+	// The inspection says whether it worked.
+	_ = in.p.api.signal(ctx, "/containers/"+in.box.workloadID+"/kill")
+	c, err := in.p.inspect(ctx, in.box.workloadID)
+	switch {
+	case isStatus(err, http.StatusNotFound):
+		return 0, nil
+	case err != nil:
+		return 0, err
+	case c.State.Running:
+		return 0, &EngineError{Op: "kill", Message: "the workload still runs"}
 	}
-	in.finishLocked(code, reason)
+	return c.State.ExitCode, nil
 }
 
 // Logs writes what the workload has written so far.
@@ -291,7 +333,11 @@ func (in *instance) Logs(ctx context.Context, stdout, stderr io.Writer) error {
 	return in.p.logs(ctx, in.box.workloadID, stdout, stderr, in.p.logLimit)
 }
 
-// Close implements [isolation.Instance].
+// Close implements [isolation.Instance]. It removes the objects first, and
+// waits neither for code of the caller nor, beyond the call timeout, for
+// anything else. It also works with a context that has ended. A Close that
+// fails can be called again; until one succeeds, a broken workload is still
+// being stopped.
 func (in *instance) Close(ctx context.Context) error {
 	in.op.Lock()
 	defer in.op.Unlock()
@@ -302,23 +348,30 @@ func (in *instance) Close(ctx context.Context) error {
 func (in *instance) discard(ctx context.Context) error {
 	in.mu.Lock()
 	closed := in.closed
+	// The removal looks like a break to the watch.
+	in.closing = !closed
 	in.mu.Unlock()
 	if closed {
 		return nil
 	}
-	in.stopWork()
 	if err := in.p.remove(ctx, in.box.set); err != nil {
+		in.mu.Lock()
+		defer in.mu.Unlock()
+		in.closing = false
 		return err
 	}
 	in.mu.Lock()
-	defer in.mu.Unlock()
-	in.closed = true
+	in.closing, in.closed = false, true
 	// Killed by the removal, or never started.
 	if in.started {
 		in.finishLocked(137, in.reason)
 	} else {
 		in.finishLocked(0, fmt.Errorf("%w: closed before the start", ErrState))
 	}
+	in.mu.Unlock()
+	in.end()
+	in.endStop()
+	in.drain()
 	in.p.release(in.key)
 	return nil
 }

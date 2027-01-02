@@ -28,6 +28,10 @@ controls every workload on the engine.
 The engine pulls an image it does not have, without credentials. For a private
 registry, pull the image yourself before `Prepare`.
 
+It needs seccomp and the `runc` runtime. The platform limits processes, log
+size and, if asked, memory; see
+[what is checked](isolation.md#limits-on-what-a-workload-uses).
+
 ## The gateway
 
 The containers of the engine must reach one TCP port of the gateway, over the
@@ -70,8 +74,8 @@ The workload runs as `Launch.User`, or the image's user, with every capability
 dropped and `no-new-privileges`, so programs that need a capability fail.
 
 `Launch.Inject` files are mounted read-only from a volume; one with `Copy` is
-written into the container instead. There are no limits on CPU, memory, disk or
-processes.
+written into the container instead. The logs use the `json-file` driver,
+whatever the engine's default is.
 
 Subnets come from `10.213.0.0/16`; choose another pool with
 [`WithSubnetPool`](https://github.com/aurimasniekis/go-x/blob/main/workload/docker/options.go) if that one is in use.
@@ -90,7 +94,8 @@ Subnets come from `10.213.0.0/16`; choose another pool with
 | `isolation.ErrStopUnconfirmed` | from `Wait`, with `ErrBroken`: the workload may still run; sweep later |
 
 `Prepare` and `Start` that fail remove what they created. `Close` also works
-with a context that has ended.
+with a context that has ended. It removes the objects before it waits for
+anything else; one that fails can be called again.
 
 ## The token
 
@@ -102,7 +107,8 @@ open, so end them at the gateway.
 
 ## After a crash
 
-Objects stay when a process dies. At the next start, call `Sweep` with a
+Objects stay when a process dies, and with them the token, which stays in the
+relay's volume until `Sweep` removes it. Let tokens expire. At the next start, call `Sweep` with a
 function that says which generations are still wanted:
 
 ```go
