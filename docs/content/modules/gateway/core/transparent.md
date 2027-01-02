@@ -108,6 +108,10 @@ go func() { errs <- relays.Serve(ctx) }()
 Next to the workload, `relay.Run` listens on ports 80 and 443, and on 53 with
 `DNS: true`.
 
+- `allowedName` is given no identity. For name rules that differ between
+  workloads, ask who holds the stream's token on each query, as
+  [workload/core](https://github.com/aurimasniekis/go-x/blob/main/gateway/core/../../workload/core/docs/access.md)
+  shows under "The gateway's side".
 - The DNS answers reach the workload only; the gateway looks every name up
   with its own resolver (`WithResolver`) and checks the address
   (`WithNetPolicy`). What the workload was told, or wrote into its

@@ -199,7 +199,7 @@ Times are the defaults. Nothing takes back bytes that were already sent.
 
 | You revoke | Do | New work | Open work |
 | ---------- | -- | -------- | --------- |
-| a rule | activate, then `Invalidate` (a [`Live`](../modules/policy/revisions/following.md) calls it) | refused once the process has loaded it: at its next poll, sooner with a hint or long polling | decided again and cut; the [guide](../modules/gateway/core/revocation.md#timing) gives 60 s after `Invalidate` as the worst case, plus 1 min if the call was lost |
+| a rule | activate, then `Invalidate` (a [`Live`](../modules/policy/revisions/following.md) calls it) | refused once the process has loaded it: at its next poll, sooner with a hint or long polling | decided again and cut; the [guide](../modules/gateway/core/revocation.md#timing) gives 40 s after `Invalidate` as the worst case, plus 1 min if the call was lost |
 | a rule, and the process cannot load | nothing to send it | refused after the maximum age | cut at the re-decision then |
 | a lease | `identity` revoke, then `Disconnect` on **every** gateway | refused at once | `Disconnect` cuts at once. Without it, until the lease expiry the gateway read (at most 15 min), and only if your authenticator sets `ExpiresAt` |
 | an approval with uses left | `Manager.Revoke`, then `Invalidate` | refused | cut at the re-decision. A used-up one cannot be revoked: use a rule or `Disconnect` |

@@ -28,8 +28,7 @@ The hash is unkeyed, so anyone who can write the whole database can recompute
 every hash of a rewritten chain, and anyone who deletes the newest events leaves
 a shorter, valid chain. Tamper evidence against such an attacker needs the head
 (`HeadSeq`, `HeadHash`) exported regularly to somewhere they cannot write:
-a log pipeline, a signed note, another system, on a schedule (a log pipeline, a signed note, another system)
-on a schedule:
+a log pipeline, a signed note or another system, on a schedule:
 
 ```go
 res, _ := store.Verify(ctx)

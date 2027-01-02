@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
+	"strconv"
 	"strings"
 
 	"github.com/aurimasniekis/go-x/audit"
@@ -224,10 +226,13 @@ type Question struct {
 
 // Explain says how the gateway decides a question, by the rules it has now and
 // by the code of the Decider, and which rules it asked. It files no approval
-// and records nothing. The answer is for operators: its traces hold what the
-// rules read, and a client gets no more than the Verdict's code and reason.
+// and records nothing. The answer is for operators: it names layers, policies
+// and rules, and its traces hold what the rules read. A client gets no more
+// than the Verdict's code and reason.
 //
-// A name to resolve is only answered: the Decider does not explain lookups.
+// A name to resolve is answered in Resolution, not in Verdict. An operation is
+// written as the gateway writes it, so a host or path that the gateway would
+// refuse or read differently is an error.
 func (n *Node) Explain(ctx context.Context, q Question) (egress.Explanation, error) {
 	var none egress.Explanation
 	id, ok := n.identity(q.Workload)
@@ -244,30 +249,34 @@ func (n *Node) Explain(ctx context.Context, q Question) (egress.Explanation, err
 		}
 	}
 	if q.Action == egress.ActionResolve {
-		resolution, err := n.decider.Resolve(ctx, id, q.Host)
-		return egress.Explanation{Verdict: gateway.Verdict{Allow: resolution.Allow}}, err
+		return n.decider.ExplainResolve(ctx, id, q.Host)
 	}
 	if q.Port < 1 || q.Port > math.MaxUint16 {
 		return none, fmt.Errorf("%w: port %d", errRules, q.Port)
 	}
-	// What the gateway would pass. It writes host names in lower case without
-	// a final dot.
-	op := gateway.Operation{
-		Identity: id, Entry: gateway.EntryProxy, Protocol: gateway.ProtocolConnect,
-		Host: strings.ToLower(strings.TrimSuffix(q.Host, ".")), Port: uint16(q.Port),
+	// A host or path that moved the border between the two in the URL below
+	// would ask about something else than what was typed.
+	if strings.ContainsAny(q.Host, "/?#") || (q.Path != "" && !strings.HasPrefix(q.Path, "/")) {
+		return none, fmt.Errorf("%w: a host has no \"/\", \"?\" or \"#\", and a path starts with \"/\"", errRules)
 	}
+	address := net.JoinHostPort(q.Host, strconv.Itoa(q.Port))
+	var op gateway.Operation
+	var err error
 	switch q.Action {
 	case egress.ActionConnect:
-		// A host that cannot be tunneled is going to be inspected.
-		op.WillInspect = !n.tunnels(op)
+		// With the gateway's exceptions: a host that cannot be tunneled is
+		// going to be inspected.
+		op, err = n.decider.ConnectOperation(id, address, n.tunnels)
 	case egress.ActionRequest:
-		op.Protocol, op.Inspected = gateway.ProtocolHTTP, true
-		op.Method, op.Scheme, op.Path = q.Method, q.Scheme, q.Path
+		op, err = egress.RequestOperation(id, q.Method, q.Scheme+"://"+address+q.Path)
 		if q.Endpoint != "" {
 			op.Entry, op.Endpoint = gateway.EntryEndpoint, q.Endpoint
 		}
 	default:
 		return none, fmt.Errorf("%w: unknown action %q", errRules, q.Action)
+	}
+	if err != nil {
+		return none, fmt.Errorf("%w: %w", errRules, err)
 	}
 	return n.decider.Explain(ctx, op)
 }

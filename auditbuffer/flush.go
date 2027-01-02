@@ -139,6 +139,9 @@ func (b *Buffer) round(ctx context.Context) (delivery, error) {
 	published, failed, err := b.relay.Once(ctx)
 	// The relay counts what it recorded, so a repeat counts once.
 	b.countDelivered(published)
+	// A refusal ends the round, and Once returns no error only if it recorded
+	// it. Told before the delete below, which a write need not wait for.
+	b.tell(err == nil)
 	if ctx.Err() == nil && published > 0 {
 		if _, perr := b.db.Write().ExecContext(ctx, b.sql("DELETE FROM {t} WHERE published_at IS NOT NULL")); perr != nil {
 			err = errors.Join(err, fmt.Errorf("delete delivered events: %w", perr))

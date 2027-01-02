@@ -73,7 +73,13 @@ func decide(ctx context.Context, op gateway.Operation, first bool) (gateway.Verd
 }
 ```
 
-A credential is only used when `WithAudit` can record it.
+With `WithAudit`, a credential is only used when the recorder took the record of
+the request's start. Without a recorder it is refused, unless
+`WithUnauditedCredentials` says otherwise (see
+[audit](docs/decisions.md)). A credential broker may keep a
+record of its own, and one that was told to go on without it, as with
+`WithBestEffortAudit` of [credential/core](../../credential/core), attaches the
+secret all the same.
 
 Programs that know of no proxy are served from a listener. Their identity comes
 from where they arrived, never from what they say:

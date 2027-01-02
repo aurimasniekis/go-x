@@ -99,6 +99,23 @@ while it is buffered; for the case that it was delivered meanwhile, set its
 waits for the destination, for at most `WithDeliveryWait` (5 seconds), and
 needs `Run` (or a `Flush` that reaches the event in that time).
 
+The answer of a `Delivered` write matches what the database already shows:
+
+| `Write` returns | The event |
+| --------------- | --------- |
+| nil | the destination accepted it and the buffer recorded that |
+| `ErrRefused` (with `ErrNotDelivered`) | is stored as dead: `ListDead`, `Requeue` and `Discard` find it |
+| `ErrNotDelivered` alone | is stored, and no answer came in time; the destination may have it |
+
+If the buffer cannot record an acceptance, the write still returns nil, and the
+event stays pending and is sent again. If it cannot record a refusal, the write
+is not told of it: the event is sent again, and the write returns `ErrRefused`
+only once a refusal is recorded within its wait. A refusal that arrives while
+`Run` is being stopped may go unrecorded in the same way.
+
+`GiveUp` does not wake a write that waits for the event: it gets
+`ErrNotDelivered` when its wait ends.
+
 An `ErrNotDelivered` error does not take the event back: it stays stored and
 is sent later. A caller that then refuses the operation leaves a record of
 something that did not happen. Record such events as the intent (`Action:

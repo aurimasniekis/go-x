@@ -157,6 +157,7 @@ func TestDeliveredRepeatWithoutATime(t *testing.T) {
 	if err := (publisher{b}).Publish(t.Context(), outbox.Message{ID: "a", Payload: payload}); err != nil {
 		t.Fatal(err)
 	}
+	b.tell(true) // as the round does once the relay recorded it
 	release()
 	if err := <-result; err != nil {
 		t.Errorf("Write = %v", err)
@@ -216,6 +217,7 @@ func TestDeliveredMatchesTheContent(t *testing.T) {
 	if err := (publisher{b}).Publish(t.Context(), outbox.Message{ID: "a", Payload: []byte(`{"Reason":"older"}`)}); err != nil {
 		t.Fatal(err)
 	}
+	b.tell(true)
 	release()
 	waitStored(t, b, "a")
 	var payload []byte
@@ -223,6 +225,7 @@ func TestDeliveredMatchesTheContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = (publisher{b}).Publish(t.Context(), outbox.Message{ID: "a", Payload: payload})
+	b.tell(true)
 	if err := <-result; !errors.Is(err, ErrRefused) {
 		t.Errorf("Write = %v, want the answer to its own content, ErrRefused", err)
 	}
