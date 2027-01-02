@@ -38,6 +38,9 @@ func TestRevalidateFollowsTheAge(t *testing.T) {
 	main := loaded(t, c, 40*time.Second, allowed)
 	stop := loaded(t, c, 10*time.Minute, emergency(t))
 	c.Advance(15 * time.Second)
+	// Sources that say nothing about their age, whatever a *live.Value says.
+	silentMain := struct{ egress.Source }{main}
+	silentStop := struct{ egress.Source }{stop}
 
 	for name, tc := range map[string]struct {
 		main, stop egress.Source
@@ -48,8 +51,8 @@ func TestRevalidateFollowsTheAge(t *testing.T) {
 		"either way round":             {egress.Aged(main, 40*time.Second), egress.Aged(loaded(t, c, 5*time.Second, emergency(t)), 5*time.Second), nil, 5 * time.Second},
 		"never over the ceiling":       {egress.Aged(loaded(t, c, time.Hour, allowed), time.Hour), egress.Aged(stop, 10*time.Minute), nil, time.Minute},
 		"a ceiling of one's own":       {egress.Aged(main, 40*time.Second), egress.Aged(stop, 10*time.Minute), []egress.Option{egress.WithRevalidate(3 * time.Second)}, 3 * time.Second},
-		"age of the rules unknown":     {main, egress.Aged(stop, 10*time.Minute), nil, time.Second},
-		"age of the emergency unknown": {egress.Aged(main, 40*time.Second), stop, nil, time.Second},
+		"age of the rules unknown":     {silentMain, egress.Aged(stop, 10*time.Minute), nil, time.Second},
+		"age of the emergency unknown": {egress.Aged(main, 40*time.Second), silentStop, nil, time.Second},
 		"no word of a confirmation":    {egress.Aged(serve(allowed), time.Hour), egress.Aged(serve(emergency(t)), time.Hour), nil, time.Second},
 	} {
 		d, err := egress.New(tc.main, tc.stop, append(tc.opts, egress.WithClock(c))...)
