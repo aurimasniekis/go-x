@@ -14,6 +14,10 @@
 //     mean enforced, and reached means missing.
 //   - An attempt that could not be made gives unknown.
 //
+// A socket tied to an interface needs no route, and a process on amd64 has a
+// second entry into the kernel. The kinds [BoundUDP], [BoundTCP] and
+// [VsockAny] try those; the others do not.
+//
 // To get the control, run the same Input from an ordinary container before the
 // sandbox run and again after it, and judge the sandbox's output against the
 // [Output.Observations] of both with [Output.Judge]. A target that stopped
@@ -28,5 +32,6 @@
 // # Concurrency
 //
 // Run and Serve are safe for concurrent use and start no goroutine that
-// outlives them.
+// outlives them. On amd64 a VsockAny target starts short-lived child processes
+// of the calling one, and waits for them before it returns.
 package probe

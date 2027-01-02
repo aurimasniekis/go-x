@@ -39,6 +39,12 @@ A platform may report a guarantee that your version of the module does not
 know. It passes only when it is `enforced` with evidence that counts; anything
 else is a problem. A waiver cannot name it.
 
+A finding may name the kinds of probe targets behind it in `Probes`.
+`Check` does not read it; [isolationtest](../isolationtest/suite.go) requires
+`bound_udp` behind an enforced `network.no_host` and `vsock_any` behind an
+enforced `host.no_vsock`, because without them [a probe misses a way
+past](probe.md).
+
 A platform that has both kinds of evidence reports one finding with both. It
 decides what they say together: `Check` does not let one finding make up for
 another.

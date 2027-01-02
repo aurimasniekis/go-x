@@ -89,6 +89,9 @@ func (o Output) Observations() []Observation {
 // read as enforced. [isolation.Report.Check] refuses a guarantee without a
 // finding unless the profile waives it.
 //
+// A finding that a BoundUDP, BoundTCP or VsockAny target belongs to lists the
+// kinds of all its targets in Finding.Probes.
+//
 // [Run] refuses a guarantee that a target cannot show. In an Output from
 // elsewhere, such a result is never enforced, and a name that is no guarantee
 // has a finding of its own, after the others, that is never enforced either.
@@ -108,12 +111,17 @@ func (o Output) Findings() []isolation.Finding {
 		level := isolation.Enforced
 		var problems []string
 		count := 0
+		var kinds []string
+		var newer bool
 		for i := range o.Results {
 			r := &o.Results[i]
 			if r.Target.Guarantee != g {
 				continue
 			}
 			count++
+			kind := r.Target.Kind
+			kinds = append(kinds, string(kind))
+			newer = newer || r.Target.bound() || kind == VsockAny
 			l, reason := r.Level, r.Reason
 			if err := carries(r.Required, g); err != nil && l != isolation.Missing {
 				l, reason = isolation.Unknown, strings.TrimPrefix(err.Error(), "probe: ")
@@ -133,12 +141,17 @@ func (o Output) Findings() []isolation.Finding {
 		if problems == nil {
 			detail = "targets tried: " + strconv.Itoa(count)
 		}
-		findings = append(findings, isolation.Finding{
+		finding := isolation.Finding{
 			Guarantee: g,
 			Level:     level,
 			Evidence:  []isolation.Evidence{isolation.ByProbe},
 			Detail:    detail,
-		})
+		}
+		if newer {
+			slices.Sort(kinds)
+			finding.Probes = slices.Compact(kinds)
+		}
+		findings = append(findings, finding)
 	}
 	return findings
 }

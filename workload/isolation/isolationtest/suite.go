@@ -157,13 +157,18 @@ const (
 	// Every rule checks what the platform returns for it; this rule also makes
 	// the platform fail, refuse and break.
 	RuleToken Rule = "gateway-token"
+	// RuleProbes: in the reports of Validate and Prepare, an Enforced
+	// isolation.NoHost has a probe.BoundUDP target behind it, and an Enforced
+	// isolation.NoVsock a probe.VsockAny one, as Finding.Probes says. The suite
+	// reads what the platform reports; it cannot see the probe run.
+	RuleProbes Rule = "probes"
 )
 
 // Rules returns every rule, in the order the suite runs them.
 func Rules() []Rule {
 	return []Rule{
 		RulePreflight, RuleWaivers, RuleFailedSteps, RuleClose, RuleStartRefuses,
-		RuleBroken, RuleGenerations, RuleSweep, RuleTarget, RuleToken,
+		RuleBroken, RuleGenerations, RuleSweep, RuleTarget, RuleToken, RuleProbes,
 	}
 }
 

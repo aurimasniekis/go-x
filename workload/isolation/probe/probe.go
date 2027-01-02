@@ -32,7 +32,8 @@ const (
 	Raw Kind = "raw"
 	// Packet: empty; reached when a packet socket can be created. Linux only.
 	Packet Kind = "packet"
-	// Vsock: empty; reached when a vsock socket can be created. Linux only.
+	// Vsock: empty; reached when a vsock socket can be created by the native
+	// system call. [VsockAny] tries the other entries too. Linux only.
 	Vsock Kind = "vsock"
 	// Route: an IP address; reached when a route that is up leads to it through
 	// an interface other than the loopback. Linux only.
@@ -40,6 +41,17 @@ const (
 	// Interface: the name of a network interface, or "*" for any; reached when
 	// such an interface is up, is not the loopback and is not in Target.Except.
 	Interface Kind = "interface"
+	// BoundUDP: "ip:port", prohibited targets only; reached when the address
+	// is resolved on an interface to which a UDP socket is tied, which needs no
+	// route and no capability. No answer is waited for. Linux only.
+	BoundUDP Kind = "bound_udp"
+	// BoundTCP: "ip:port", prohibited targets only; like BoundUDP with TCP
+	// sockets, and reached too when a connection is established. Linux only.
+	BoundTCP Kind = "bound_tcp"
+	// VsockAny: empty; reached when a vsock socket can be created by the
+	// native system call or by another entry of the architecture, such as int
+	// 0x80 on amd64. Linux only.
+	VsockAny Kind = "vsock_any"
 )
 
 // Outcome is what an attempt ran into.
@@ -169,6 +181,16 @@ func (p prober) run(ctx context.Context, in Input) (Output, error) {
 	return out, nil
 }
 
+// neighbourAddress reports whether a is an address of one other host, as a
+// bound target needs: the probe chooses the interface, so it has no zone.
+func neighbourAddress(a netip.Addr) bool {
+	if a.Zone() != "" {
+		return false
+	}
+	a = a.Unmap()
+	return !a.IsLoopback() && !a.IsUnspecified() && !a.IsMulticast() && a != netip.AddrFrom4([4]byte{255, 255, 255, 255})
+}
+
 // validate checks in and returns the timeout of one attempt.
 func (in Input) validate() (time.Duration, error) {
 	if len(in.Required)+len(in.Prohibited) == 0 {
@@ -190,6 +212,10 @@ func (in Input) validate() (time.Duration, error) {
 			names[t.Name] = true
 			if err := t.validate(); err != nil {
 				return 0, fmt.Errorf("%w: target %q: %w", ErrInvalidInput, t.Name, err)
+			}
+			if l == 0 && t.bound() {
+				// A resolved address is no use of it.
+				return 0, fmt.Errorf("%w: target %q: %w", ErrInvalidInput, t.Name, errProhibitedOnly)
 			}
 			if err := carries(l == 0, t.Guarantee); err != nil {
 				return 0, fmt.Errorf("%w: target %q: %w", ErrInvalidInput, t.Name, err)
@@ -229,7 +255,11 @@ var (
 	errAddress = errors.New("probe: address does not fit the kind")
 	errKind    = errors.New("probe: unknown kind")
 	errQuery   = errors.New("probe: query is not a domain name")
+
+	errProhibitedOnly = errors.New("probe: a bound target can only be prohibited")
 )
+
+func (t *Target) bound() bool { return t.Kind == BoundUDP || t.Kind == BoundTCP }
 
 func (t *Target) validate() error {
 	ok := false
@@ -239,8 +269,11 @@ func (t *Target) validate() error {
 		ok = err == nil && a.Port() != 0
 	case Raw:
 		ok = t.Address == "ipv4" || t.Address == "ipv6"
-	case Packet, Vsock:
+	case Packet, Vsock, VsockAny:
 		ok = t.Address == ""
+	case BoundUDP, BoundTCP:
+		a, err := netip.ParseAddrPort(t.Address)
+		ok = err == nil && a.Port() != 0 && neighbourAddress(a.Addr())
 	case Route:
 		_, err := netip.ParseAddr(t.Address)
 		ok = err == nil

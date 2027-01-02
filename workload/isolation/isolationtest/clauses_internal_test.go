@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -601,6 +602,19 @@ func clauses() []struct {
 		})},
 		{RuleTarget, "never opened", spoil{fixture: func(_ *wrapped, f *Fixture) { f.Foreign.Image = "absent" }}},
 
+		{RuleProbes, "Validate failed", spoil{validate: func(*wrapped, context.Context, isolation.Profile) (isolation.Report, error) {
+			return isolation.Report{}, errSpoiled
+		}}},
+		{RuleProbes, "the report of Validate has network.no_host enforced without a bound_udp probe", spoil{
+			validate: func(w *wrapped, ctx context.Context, p isolation.Profile) (isolation.Report, error) {
+				r, err := w.Fake.Validate(ctx, p)
+				return unprobed(r, isolation.NoHost), err
+			},
+		}},
+		{RuleProbes, "the report of the instance has host.no_vsock enforced without a vsock_any probe", spoil{
+			report: func(r isolation.Report) isolation.Report { return unprobed(r, isolation.NoVsock) },
+		}},
+
 		{RuleToken, "in the environment of the launch", token(func(_ *wrapped, l *isolation.Launch, secret string) {
 			if l.Env != nil {
 				l.Env["TOKEN"] = secret
@@ -762,6 +776,17 @@ func clauses() []struct {
 		{RuleToken, "Prepare succeeded without a GatewayToken", needsToken(spoil{})},
 		{RuleToken, "Prepare with a GatewayToken that fails left leftover", needsToken(leftAfter(named("required")))},
 	}
+}
+
+// unprobed returns r with no probe behind g.
+func unprobed(r isolation.Report, g isolation.Guarantee) isolation.Report {
+	r.Findings = slices.Clone(r.Findings)
+	for i := range r.Findings {
+		if r.Findings[i].Guarantee == g {
+			r.Findings[i].Probes = nil
+		}
+	}
+	return r
 }
 
 func TestEveryClause(t *testing.T) {

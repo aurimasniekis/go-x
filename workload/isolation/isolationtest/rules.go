@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
+	"github.com/aurimasniekis/go-x/workload/isolation/probe"
 )
 
 func (r *run) check(rule Rule) {
@@ -40,6 +41,57 @@ func (r *run) check(rule Rule) {
 		r.target()
 	case RuleToken:
 		r.token()
+	case RuleProbes:
+		r.probes()
+	}
+}
+
+// neededProbe is the probe that an Enforced guarantee needs behind it, when it
+// needs one: the probes that came before it miss a way past it.
+func neededProbe(g isolation.Guarantee) (probe.Kind, bool) {
+	switch g {
+	case isolation.NoHost:
+		return probe.BoundUDP, true
+	case isolation.NoVsock:
+		return probe.VsockAny, true
+	default:
+		return "", false
+	}
+}
+
+// probes checks what the reports of Validate and Prepare rest on.
+func (r *run) probes() {
+	left := r.leftovers()
+	report, err := r.f.Platform.Validate(r.next(), r.f.Launch.Profile)
+	if err != nil {
+		r.violate("Validate failed: %v", err)
+	} else {
+		r.probed("Validate", report)
+	}
+	left("Validate")
+	l := r.launch("probes", 1)
+	if in, ok := r.prepare(r.f.Platform, l); ok {
+		r.probed("the instance", in.Report())
+		r.close(in)
+	}
+}
+
+func (r *run) probed(from string, report isolation.Report) {
+	for _, g := range isolation.Guarantees() {
+		kind, ok := neededProbe(g)
+		if !ok {
+			continue
+		}
+		enforced, behind := false, false
+		for _, f := range report.Findings {
+			if f.Guarantee == g {
+				enforced = enforced || f.Level == isolation.Enforced
+				behind = behind || slices.Contains(f.Probes, string(kind))
+			}
+		}
+		if enforced && !behind {
+			r.violate("the report of %s has %s enforced without a %s probe behind it", from, g, kind)
+		}
 	}
 }
 
