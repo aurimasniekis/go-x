@@ -13,10 +13,12 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -468,7 +470,7 @@ func TestDNSOfTheRelays(t *testing.T) {
 	}
 	refused["revoked"] = mine.Token
 	for name, token := range refused {
-		if _, replied := resolveOver(t, n, at, token)(hostAPI); replied {
+		if _, replied := resolveRefusedOver(t, n, at, token)(hostAPI); replied {
 			t.Errorf("a %s token got a reply", name)
 		}
 	}
@@ -477,10 +479,86 @@ func TestDNSOfTheRelays(t *testing.T) {
 	}
 }
 
+// A refused stream may be reset while it is dialed. Real sockets cannot be made
+// to order that timing, so the test makes the dial fail with the error such a
+// reset gives: the lookup gets no reply, and other dial errors are not resets.
+func TestRefusedStreamResetWhileDialling(t *testing.T) {
+	t.Parallel()
+	var at docker.Gateway
+	start(t, inMemory(isolationtest.NewFake(), &at))
+	reset := func(context.Context, string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp4", Err: &os.SyscallError{Syscall: "connect", Err: syscall.ECONNRESET}}
+	}
+	if found, replied := refusedResolver(t, at, "made-up", reset)(hostAPI); found || replied {
+		t.Errorf("found %t, replied %t: a stream reset while dialing got an answer", found, replied)
+	}
+	for name, err := range map[string]error{
+		"nil":     nil,
+		"refused": &net.OpError{Op: "dial", Net: "tcp4", Err: &os.SyscallError{Syscall: "connect", Err: syscall.ECONNREFUSED}},
+		"other":   errors.New("dial failed"),
+	} {
+		if isReset(err) {
+			t.Errorf("isReset(%s) = true", name)
+		}
+	}
+	if !isReset(&net.OpError{Op: "dial", Net: "tcp4", Err: &os.SyscallError{Syscall: "connect", Err: syscall.ECONNRESET}}) {
+		t.Error("isReset of a reset dial = false")
+	}
+}
+
+// dialFunc opens a TCP connection to address.
+type dialFunc func(ctx context.Context, address string) (net.Conn, error)
+
+// dialTCP dials address over IPv4, as a workload's client does.
+func dialTCP(ctx context.Context, address string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, "tcp4", address)
+}
+
 // resolveOver runs a relay with the token and returns a lookup that asks, over
 // one TCP stream of it, whether the name has an address, and whether any reply
-// came: a stream that the listener refuses gets none.
+// came. For a token that must work, a stream that does not open fails the test.
 func resolveOver(t *testing.T, n *Node, gatewayAt docker.Gateway, token string) func(name string) (found, replied bool) {
+	t.Helper()
+	lookup, err := openResolver(t, gatewayAt, token, dialTCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lookup
+}
+
+// resolveRefusedOver is resolveOver for a token that the gateway must refuse.
+// The relay refuses such a stream by resetting it, and a reset that reaches the
+// dialer before the dial has read that it connected makes the dial itself fail
+// with "connection reset by peer". That is no reply, like any other refusal.
+// Any other dial error still fails the test.
+func resolveRefusedOver(t *testing.T, n *Node, gatewayAt docker.Gateway, token string) func(name string) (found, replied bool) {
+	t.Helper()
+	return refusedResolver(t, gatewayAt, token, dialTCP)
+}
+
+// refusedResolver is resolveRefusedOver with the dial given.
+func refusedResolver(t *testing.T, gatewayAt docker.Gateway, token string, dial dialFunc) func(name string) (found, replied bool) {
+	t.Helper()
+	lookup, err := openResolver(t, gatewayAt, token, dial)
+	if isReset(err) {
+		return noReplies
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lookup
+}
+
+// noReplies is the lookup of a stream that never opened: it gets no reply.
+func noReplies(string) (found, replied bool) { return false, false }
+
+// isReset reports whether err is a connection reset, as a dial reports it when
+// the peer's reset arrives before the dial has read that it connected.
+func isReset(err error) bool { return errors.Is(err, syscall.ECONNRESET) }
+
+// openResolver runs a relay with the token, dials its listener with dial, and
+// returns the lookup of resolveOver. The error is the dial's.
+func openResolver(t *testing.T, gatewayAt docker.Gateway, token string, dial dialFunc) (func(name string) (found, replied bool), error) {
 	t.Helper()
 	var lc net.ListenConfig
 	l, err := lc.Listen(t.Context(), "tcp4", "127.0.0.1:0")
@@ -507,9 +585,9 @@ func resolveOver(t *testing.T, n *Node, gatewayAt docker.Gateway, token string) 
 		}
 	})
 	t.Cleanup(func() { cancel(); running.Wait() })
-	conn, err := (&net.Dialer{}).DialContext(timeout(t), "tcp4", l.Addr().String())
+	conn, err := dial(timeout(t), l.Addr().String())
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	if err := conn.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
@@ -535,7 +613,7 @@ func resolveOver(t *testing.T, n *Node, gatewayAt docker.Gateway, token string) 
 		}
 		// No error, and at least one record.
 		return answer[3]&15 == 0 && binary.BigEndian.Uint16(answer[6:8]) > 0, true
-	}
+	}, nil
 }
 
 // notingPlatform notes the ports that a workload was prepared with.
