@@ -116,8 +116,8 @@ engine, and has a workload try: TCP and UDP to a server on another network
 of the host, to a metadata address and to another workload; raw and packet sockets, vsock (also from a
 32-bit program and through the 32-bit system calls), `io_uring`, a new network namespace and a new interface. A process with the
 engine's default capabilities in the workload's namespace sends hand-made
-frames, which arrive neither outside nor at the host. Two hundred workloads
-connect out as their first instruction, and nothing arrives outside. `curl` and `git`, with no proxy settings, reach an
+frames, which arrive neither outside nor at the host. Fifty workloads
+connect out as their first instruction (`GOX_DOCKER_STARTS` sets another count), and nothing arrives outside. `curl` and `git`, with no proxy settings, reach an
 allowed upstream and not a forbidden one.
 
 With a rootful engine the suite also starts an engine of its own, in a
