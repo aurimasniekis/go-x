@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"strings"
 	"time"
 
@@ -31,31 +30,20 @@ type workload struct {
 }
 
 // id is the identity the gateway and the rules see.
-func (w *workload) id() string { return identityString(w.tenant, w.name) }
-
-// identityString is the one form of a workload's identity. It carries the
-// tenant, because a workload ID is unique only within one. Both parts are
-// escaped: either may hold a "/", and workload "b/c" of tenant "a" must not be
-// the workload "c" of tenant "a/b".
-func identityString(tenant, workloadID string) string {
-	return url.QueryEscape(tenant) + "/" + url.QueryEscape(workloadID)
-}
-
-// leaseString is the identity of a lease that access.Grant made: one start of
-// a workload. With the lease in it, cutting one start leaves a newer one alone,
-// and the audit log says which start it was.
-func leaseString(tenant, workloadID, leaseID string) string {
-	return identityString(tenant, workloadID) + "@" + url.QueryEscape(leaseID)
-}
+func (w *workload) id() string { return identity.Name{Tenant: w.tenant, WorkloadID: w.name}.String() }
 
 // gatewayID is the one form of a lease's identity, whichever way a connection
-// comes in: Gateway.Disconnect cuts only the exact string. A lease that Grant
-// made has the generation attribute.
+// comes in: Gateway.Disconnect cuts only the exact string. A lease that
+// access.Grant made has the generation attribute, and is named with its lease:
+// that is one start of a workload, so cutting it leaves a newer one alone, and
+// the audit log says which start it was. Any other lease is named by its
+// workload.
 func gatewayID(l identity.Lease) string {
-	if l.Claims.Attributes["generation"] != "" {
-		return leaseString(l.Claims.Tenant, l.Claims.WorkloadID, l.ID)
+	name := l.Name()
+	if l.Claims.Attributes["generation"] == "" {
+		name.LeaseID = ""
 	}
-	return identityString(l.Claims.Tenant, l.Claims.WorkloadID)
+	return name.String()
 }
 
 // openIdentities enrolls the demo workloads. A real application creates the
@@ -75,9 +63,11 @@ func (n *Node) openIdentities(ctx context.Context) error {
 			if n.gateway == nil {
 				return
 			}
-			n.gateway.Disconnect(identityString(r.Tenant, r.WorkloadID))
+			name := identity.Name{Tenant: r.Tenant, WorkloadID: r.WorkloadID}
+			n.gateway.Disconnect(name.String())
 			for _, id := range r.LeaseIDs {
-				n.gateway.Disconnect(leaseString(r.Tenant, r.WorkloadID, id))
+				name.LeaseID = id
+				n.gateway.Disconnect(name.String())
 			}
 		}),
 	)

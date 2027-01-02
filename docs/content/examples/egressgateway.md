@@ -202,9 +202,9 @@ loaded its documents refuses everything.
 Press *Switch the store off*, then run scene 1 a few times. Requests still work:
 their records are on disk in the buffer, and *Waiting in the buffer* counts
 them. Switch it on: they arrive in the table shortly after. Stopping the
-program while the store is off loses what waits: it gives the store 5 seconds,
-logs how many events are left and deletes the buffer with the rest of the
-state. A second interrupt ends the program at once; the state directory in the
+program while the store is off loses what waits: it tries once more to deliver
+(`auditbuffer.Flush`, for at most 5 seconds), logs how many events are left and
+deletes the buffer with the rest of the state. A second interrupt ends the program at once; the state directory in the
 system's temporary directory then stays.
 
 ## Scene 9: a container with no other way out (`-docker`)
@@ -270,10 +270,10 @@ Limits:
 | ---- | ------------- |
 | `access.go` | `workload.Access` over the identity store, the CA and the gateway |
 | `container.go` | the relay side of the gateway, the runner, the one waiver, sweep and shutdown |
-| `node.go` | the wiring and its order, shutdown, the gateway's network policy |
-| `rules.go` | revisions into live values, `Invalidate` before a revision counts as applied, publishing, `Decider.Explain` |
+| `node.go` | the wiring and its order, each document as a `revisions.Live` with the gateway as its target, shutdown with `auditbuffer.Flush`, the gateway's network policy |
+| `rules.go` | compiling the documents, the first revisions, publishing, `Decider.Explain` |
 | `endpoints.go` | a service endpoint for a client that takes a base URL |
-| `identities.go` | identity from a lease, for the proxy and for transparent connections |
+| `identities.go` | identity from a lease as an `identity.Name`, for the proxy and for transparent connections, and cutting what is open on revocation |
 | `networks.go` | transparent listeners, the DNS server and the inspection settings the tunnel exceptions come from |
 | `authority.go` | certificate authorities, sealed keys, rotation, credentials bound to hosts |
 | `audit.go` | a buffer in front of a remote audit store |
@@ -325,7 +325,7 @@ differently:
   `auditchain` alone is the record. Watch `Lost`, `Dead` and the age of the
   oldest waiting event, and decide which operations need
   `auditbuffer.Delivered`. At shutdown, keep the buffer on disk so that what
-  waits is delivered at the next start, and allow the drain enough time.
+  waits is delivered at the next start, and give `Flush` enough time.
 - **Retention and restore.** Decide how long audit events, approvals and
   revisions are kept. After restoring the policy database from a backup,
   sequences go back: see `MinSequence` in `policy/revisions`.
@@ -342,6 +342,10 @@ differently:
   it says `approval_required` also where an approval waits to be used, and it
   reads no body. A name to resolve gets an answer without rules.
 - Bytes already sent stay sent: a cut request may have taken effect upstream.
+- The end of a request is recorded as `gateway.cancel` (`client_gone`), not
+  `gateway.end`, when the client hangs up before the gateway is done with it,
+  which can happen although it got the whole response. Read both when you look
+  for how a request ended; its start is recorded as `gateway.allow`.
 
 ## What is tested
 
@@ -362,6 +366,7 @@ differently:
 | A refused platform or a missing engine starts nothing | `TestRefusedContainerIsNotStarted`, `TestNoUsableEngine` |
 | On a real engine: scene 9, and nothing is left after closing or after a crash (`go test -tags integration -run '^TestIntegration' .`) | `TestIntegrationContainer`, `TestIntegrationLeftovers` |
 | A change that cannot be recorded does not happen, and events wait out an absent audit store | `TestNothingChangesUnrecorded`, `TestAuditStoreOffAndOnLosesNothing` |
+| Shutdown delivers what it records itself; a store that fails or does not answer does not hold it past its limit, and what is left is logged | `TestCloseDeliversTheLastEvents`, `TestCloseSaysWhatItCouldNotDeliver`, `TestCloseStopsAtItsLimit` |
 
 ## Tests
 

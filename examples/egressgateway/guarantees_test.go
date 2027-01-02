@@ -79,10 +79,10 @@ func TestDefaultTimes(t *testing.T) {
 		t.Errorf("defaults: %+v", got)
 	}
 	n, _ := start(t, func(c *Config) { c.times = timing{} })
-	if got := n.documents[docAccess].maxAge; got != want.accessAge {
+	if got := n.documents[docAccess].Value().MaxAge(); got != want.accessAge {
 		t.Errorf("access: %s", got)
 	}
-	if got := n.documents[docEmergency].maxAge; got != want.emergencyAge {
+	if got := n.documents[docEmergency].Value().MaxAge(); got != want.emergencyAge {
 		t.Errorf("emergency: %s", got)
 	}
 }
@@ -121,7 +121,7 @@ func TestOnlyLiftLiftsTheEmergency(t *testing.T) {
 		t.Fatalf("active %d, %v", head.Number, err)
 	}
 	// Loading refuses what the page does, whoever wrote it to the database.
-	if err := n.validate(t.Context(), docEmergency, nil); err == nil {
+	if err := n.documents[docEmergency].Validate(t.Context(), docEmergency, nil); err == nil {
 		t.Error("empty content compiles")
 	}
 	// Refused already at the CONNECT, which a client reports as an error.

@@ -347,11 +347,12 @@ func (n *Node) fill(ctx context.Context, v *view) error {
 	}
 	for _, name := range []string{docAccess, docEmergency} {
 		d := n.documents[name]
-		dv := documentView{Name: name, Sequence: d.appliedHead().Sequence, Digest: d.appliedHead().Digest}
-		if err := d.value.Status().LastError; err != nil {
+		applied := d.Applied()
+		dv := documentView{Name: name, Sequence: applied.Sequence, Digest: applied.Digest}
+		if err := d.Value().Status().LastError; err != nil {
 			dv.Problem = err.Error()
 		}
-		r, head, err := d.load(ctx, revisions.Head{})
+		r, head, err := n.source.Loader(name)(ctx, revisions.Head{})
 		if err != nil {
 			dv.Problem = err.Error()
 		}
