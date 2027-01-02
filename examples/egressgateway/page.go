@@ -188,14 +188,14 @@ func (n *Node) explainForm(w http.ResponseWriter, r *http.Request) {
 		Workload: r.PostFormValue("workload"), Action: r.PostFormValue("action"),
 		Method: r.PostFormValue("method"), Scheme: "https",
 		Host: r.PostFormValue("host"), Port: port, Path: r.PostFormValue("path"),
+		Endpoint: r.PostFormValue("endpoint"),
 	}
-	decision, trace, err := n.Explain(r.Context(), q)
-	v := view{Question: q, Trace: trace}
+	explanation, err := n.Explain(r.Context(), q)
+	v := view{Question: q}
 	if err != nil {
 		v.Problem = err.Error()
-	}
-	if trace != "" {
-		v.Effect = decision.Effect.String()
+	} else {
+		v.Explanation = &explanation
 	}
 	n.render(w, r, http.StatusOK, v)
 }
@@ -212,17 +212,18 @@ func (n *Node) serveBundle(w http.ResponseWriter, r *http.Request) {
 // view is everything the page shows. Every string in it may come from a
 // policy, a request or an upstream: the template escapes it.
 type view struct {
-	Name, Proxy, Problem, Effect, Trace string
-	Follower                            bool
-	Question                            Question
-	Documents                           []documentView
-	Workloads                           []workloadView
-	Approvals                           []approvalView
-	Convergence                         []convergenceView
-	AuditOff                            bool
-	AuditPending, AuditDead             int64
-	AuditLost                           uint64
-	Events                              []eventView
+	Name, Proxy, Endpoint, Problem string
+	Follower                       bool
+	Question                       Question
+	Explanation                    *egress.Explanation
+	Documents                      []documentView
+	Workloads                      []workloadView
+	Approvals                      []approvalView
+	Convergence                    []convergenceView
+	AuditOff                       bool
+	AuditPending, AuditDead        int64
+	AuditLost                      uint64
+	Events                         []eventView
 }
 
 // convergenceView is a report's sum with the expected gateways that it does
@@ -288,7 +289,7 @@ func (n *Node) render(w http.ResponseWriter, r *http.Request, status int, v view
 }
 
 func (n *Node) fill(ctx context.Context, v *view) error {
-	v.Name, v.Proxy, v.Follower = n.name, n.proxyAddr, n.store == nil
+	v.Name, v.Proxy, v.Endpoint, v.Follower = n.name, n.proxyAddr, n.endpointURL, n.store == nil
 	if v.Question.Host == "" {
 		v.Question = Question{Action: egress.ActionRequest, Method: "GET", Host: hostAPI, Path: "/items"}
 		if len(n.workloads) > 0 {

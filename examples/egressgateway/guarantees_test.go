@@ -1,10 +1,18 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -45,7 +53,9 @@ func TestStreamEndsWhenTheRulesCannotBeConfirmed(t *testing.T) {
 	follower, _ := start(t, func(c *Config) {
 		c.Follow = leader.pageURL
 		c.FollowerToken = redact.NewSecret(testToken)
-		c.times = timing{accessAge: 5 * time.Second, emergencyAge: 5 * time.Second, revalidate: time.Second}
+		// Open flows are decided again by the age alone: the gateway's own
+		// interval, a minute, is longer than this test may take.
+		c.times = timing{accessAge: 5 * time.Second, emergencyAge: 5 * time.Second}
 	})
 	converged(t, leader, follower, docEmergency)
 	w := follower.work(t, "build-agent")
@@ -64,11 +74,11 @@ func TestStreamEndsWhenTheRulesCannotBeConfirmed(t *testing.T) {
 // The intervals the README states.
 func TestDefaultTimes(t *testing.T) {
 	t.Parallel()
-	want := timing{accessAge: 30 * time.Second, emergencyAge: 15 * time.Second, revalidate: 5 * time.Second, drain: 5 * time.Second}
+	want := timing{accessAge: 30 * time.Second, emergencyAge: 15 * time.Second, drain: 5 * time.Second}
 	if got := (timing{}).withDefaults(); got != want {
 		t.Errorf("defaults: %+v", got)
 	}
-	n, _ := start(t, nil)
+	n, _ := start(t, func(c *Config) { c.times = timing{} })
 	if got := n.documents[docAccess].maxAge; got != want.accessAge {
 		t.Errorf("access: %s", got)
 	}
@@ -172,12 +182,15 @@ func TestEmergencyCanBlockEverything(t *testing.T) {
 			t.Errorf("%s let through: %d %q", host, status, got)
 		}
 	}
-	d, _, err := n.Explain(t.Context(), Question{
+	e, err := n.Explain(t.Context(), Question{
 		Workload: w.id(), Action: egress.ActionRequest, Method: "GET", Scheme: "https",
 		Host: hostAPI, Port: int(w.network.tlsPort), Path: "/items",
 	})
-	if err != nil || d.Effect != policy.EffectDeny {
-		t.Errorf("explained as %s, %v", d.Effect, err)
+	// The emergency document's default is what refuses.
+	if err != nil || e.Verdict.Allow || !slices.ContainsFunc(e.Rules(), func(r egress.Rule) bool {
+		return r.Document == egress.DocumentEmergency && r.Rule == "" && r.Effect == policy.EffectDeny
+	}) {
+		t.Errorf("explained as %+v %+v, %v", e.Verdict, e.Rules(), err)
 	}
 }
 
@@ -250,40 +263,155 @@ func TestExplainSaysWhatTheGatewayDoes(t *testing.T) {
 	n, _ := start(t, nil)
 	w := n.work(t, "build-agent")
 	port := int(w.network.tlsPort)
-	effect := func(q Question) policy.Effect {
+	allowed := func(q Question) bool {
 		t.Helper()
 		q.Workload = w.id()
-		d, _, err := n.Explain(t.Context(), q)
+		e, err := n.Explain(t.Context(), q)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return d.Effect
+		return e.Verdict.Allow
 	}
-	if got := effect(Question{Action: egress.ActionRequest, Method: "GET", Scheme: "https", Host: "API.Example.com.", Port: port, Path: "/items"}); got != policy.EffectAllow {
-		t.Errorf("upper case host: %s", got)
+	if !allowed(Question{Action: egress.ActionRequest, Method: "GET", Scheme: "https", Host: "API.Example.com.", Port: port, Path: "/items"}) {
+		t.Error("upper case host is refused")
+	}
+	// The endpoint's rule is only for requests that came to it.
+	request := Question{Action: egress.ActionRequest, Method: "GET", Scheme: "https", Host: hostStatus, Port: port, Path: "/"}
+	if allowed(request) {
+		t.Error("allowed without the endpoint")
+	}
+	request.Endpoint = endpointName
+	if !allowed(request) {
+		t.Error("refused to the endpoint")
+	}
+	// A CONNECT that will be inspected succeeds for a host no rule names.
+	if !allowed(Question{Action: egress.ActionConnect, Host: "elsewhere.example.com", Port: port}) {
+		t.Error("an inspected connection is refused")
+	}
+	// A grant that fails on a connection does not stop one that will be
+	// inspected, whose requests are decided on their own. The Decider is told
+	// which connections those are.
+	publish(t, n, docAccess, "apiVersion: policy/v1\nid: access\nrules: [{id: fails, when: 'request.method == \"GET\"', result: {effect: allow}}]")
+	if !allowed(Question{Action: egress.ActionConnect, Host: hostEvents, Port: port}) {
+		t.Error("an inspected connection is refused for a grant that fails on it")
 	}
 	// A name is resolved without a port: a rule on the port must not see the
 	// form's.
 	publish(t, n, docAccess, "apiVersion: policy/v1\nid: access\nrules: [{id: names, when: 'action == \"dns.resolve\" && destination.port == 0', result: {effect: allow}}]")
-	if got := effect(Question{Action: egress.ActionResolve, Host: hostAPI, Port: port}); got != policy.EffectAllow {
-		t.Errorf("a name: %s", got)
+	if !allowed(Question{Action: egress.ActionResolve, Host: hostAPI, Port: port}) {
+		t.Error("a name is refused")
 	}
 	if _, err := n.identities.Revoke(t.Context(), w.tenant, w.name); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := n.Explain(t.Context(), Question{Workload: w.id(), Action: egress.ActionRequest, Method: "GET", Scheme: "https", Host: hostAPI}); err == nil {
+	if _, err := n.Explain(t.Context(), Question{Workload: w.id(), Action: egress.ActionRequest, Method: "GET", Scheme: "https", Host: hostAPI, Port: port, Path: "/"}); err == nil {
 		t.Error("a revoked workload is explained as if it were not")
 	}
 }
 
-// activations counts the audit events of one action and outcome once marker,
-// an event recorded after them, has arrived.
-func activations(t *testing.T, n *Node) map[string]int {
-	t.Helper()
-	if err := n.record(t.Context(), "test.marker", "test", "marker"); err != nil {
+// The operator is told which layer, policy and rule stand against a tunnel;
+// the refused client is not.
+func TestRefusedTunnelIsExplainedToTheOperatorOnly(t *testing.T) {
+	t.Parallel()
+	n, _ := start(t, nil)
+	w := n.work(t, "build-agent")
+	publish(t, n, docAccess, string(firstAccess)+`  - id: keep-secret-name
+    when: action == "http.request" && destination.host == "pinned.example.com" && request.method == "DELETE"
+    result: {effect: deny}
+`)
+	address := net.JoinHostPort(hostPinned, strconv.Itoa(int(w.network.tlsPort)))
+	var d net.Dialer
+	conn, err := d.DialContext(timeout(t), "tcp", n.proxyAddr)
+	if err != nil {
 		t.Fatal(err)
 	}
-	audited(t, n, "the marker", action("test.marker"))
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	credentials := base64.StdEncoding.EncodeToString([]byte(w.name + ":" + w.token))
+	if _, err := fmt.Fprintf(conn, "CONNECT %[1]s HTTP/1.1\r\nHost: %[1]s\r\nProxy-Authorization: Basic %[2]s\r\n\r\n", address, credentials); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	answer, err := httputil.DumpResponse(resp, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusForbidden || strings.Contains(string(answer), "keep-secret-name") {
+		t.Fatalf("the client got:\n%s", answer)
+	}
+	e, err := n.Explain(t.Context(), Question{Workload: w.id(), Action: egress.ActionConnect, Host: hostPinned, Port: int(w.network.tlsPort)})
+	if err != nil || e.Verdict.Allow || !strings.Contains(e.Tunnel, "keep-secret-name") {
+		t.Fatalf("explained as %+v %q, %v", e.Verdict, e.Tunnel, err)
+	}
+	_, page := onPage(t, n, "/explain", url.Values{
+		"workload": {w.id()}, "action": {egress.ActionConnect}, "host": {hostPinned}, "port": {itoa(int64(w.network.tlsPort))},
+	})
+	for _, want := range []string{"No tunnel:", "keep-secret-name", "<td>access</td>"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page does not say %q", want)
+		}
+	}
+}
+
+// A client that takes only a base URL reaches one service through the gateway,
+// with its lease token, which does not go upstream.
+func TestServiceEndpoint(t *testing.T) {
+	t.Parallel()
+	n, _ := start(t, nil)
+	w := n.work(t, "build-agent")
+	get := func(token string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(timeout(t), http.MethodGet, n.endpointURL+"/", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := pageClient(t).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(body)
+	}
+	if status, body := get(w.token); status != http.StatusOK || body != "all systems up\n" {
+		t.Fatalf("with the token: %d %q", status, body)
+	}
+	if status, body := get(""); status != http.StatusUnauthorized {
+		t.Errorf("without a token: %d %q", status, body)
+	}
+	// Through the proxy the same host is refused: the rule names the endpoint.
+	status, body := call(t, proxyClient(t, n, w, trusting(t, n, w.tenant)), http.MethodGet, serviceURL(w, hostStatus, "/"), "")
+	if status != http.StatusForbidden || refused(t, body).Code != egress.CodeDenied {
+		t.Errorf("through the proxy: %d %q", status, body)
+	}
+	audited(t, n, "the endpoint's request", func(r auditchain.Record) bool {
+		return r.Event.Action == "gateway.allow" && r.Event.Details["entry"] == "endpoint"
+	})
+}
+
+// activations counts the audit events of one action and outcome once a marker,
+// an event recorded after them, has arrived. Every call takes a marker of its
+// own: waiting for any marker would be answered by an earlier one.
+func activations(t *testing.T, n *Node, marker string) map[string]int {
+	t.Helper()
+	if err := n.record(t.Context(), "test.marker", "test", marker); err != nil {
+		t.Fatal(err)
+	}
+	audited(t, n, "the marker "+marker, func(r auditchain.Record) bool {
+		return r.Event.Action == "test.marker" && r.Event.Target.ID == marker
+	})
 	list, err := n.audit.chain.List(t.Context(), auditchain.ListOptions{Limit: auditchain.MaxListLimit})
 	if err != nil {
 		t.Fatal(err)
@@ -308,7 +436,7 @@ func TestPublishRecordsTheOutcome(t *testing.T) {
 		})
 	}
 	publishers.Wait()
-	if got := activations(t, n); got["policy.activate success"] != 1 {
+	if got := activations(t, n, "published"); got["policy.activate success"] != 1 {
 		t.Fatalf("eight publishers of one revision: %v", got)
 	}
 
@@ -327,7 +455,7 @@ func TestPublishRecordsTheOutcome(t *testing.T) {
 	if _, err := n.Publish(ctx, docAccess, firstAccess, 2); err == nil {
 		t.Fatal("published")
 	}
-	if got := activations(t, n); got["policy.activate success"] != 1 || got["policy.activate failure"] == 0 {
+	if got := activations(t, n, "refused"); got["policy.activate success"] != 1 || got["policy.activate failure"] == 0 {
 		t.Fatalf("a refused activation: %v", got)
 	}
 }

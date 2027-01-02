@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -41,11 +42,7 @@ func (n *Node) accessSet(content []byte) (policy.Set, error) {
 	if err != nil {
 		return policy.Set{}, err
 	}
-	// Inspect everything, except that a grant may tunnel these.
-	inspection, err := egress.InspectionPolicy("inspection", egress.InspectionSettings{
-		Mode:       egress.InspectionRequired,
-		Exceptions: n.exceptions(),
-	})
+	inspection, err := egress.InspectionPolicy("inspection", n.inspection())
 	if err != nil {
 		return policy.Set{}, err
 	}
@@ -307,88 +304,57 @@ type Question struct {
 	Method   string // for a request
 	Scheme   string
 	Host     string
-	Port     int
-	Path     string
+	Port     int    // ignored for a name to resolve
+	Path     string // for a request
+	Endpoint string // the service endpoint a request came to, or ""
 }
 
-// Explain says how the current documents decide a question, rule by rule.
+// Explain says how the gateway decides a question, by the rules it has now and
+// by the code of the Decider, and which rules it asked. It files no approval
+// and records nothing. The answer is for operators: its traces hold what the
+// rules read, and a client gets no more than the Verdict's code and reason.
 //
-// egress.Rules cannot explain itself, so this compiles the same layers once
-// more with policy/core and builds egress.Input by hand. It is a second
-// evaluation for people to read: it does not file approvals, and the decision
-// that counts is the Decider's. It explains the active revisions, which a
-// gateway may not have applied yet.
-func (n *Node) Explain(ctx context.Context, q Question) (policy.Decision, string, error) {
-	var none policy.Decision
+// A name to resolve is only answered: the Decider does not explain lookups.
+func (n *Node) Explain(ctx context.Context, q Question) (egress.Explanation, error) {
+	var none egress.Explanation
 	id, ok := n.identity(q.Workload)
 	if !ok {
-		return none, "", fmt.Errorf("%w: unknown workload %q", errRules, q.Workload)
+		return none, fmt.Errorf("%w: unknown workload %q", errRules, q.Workload)
 	}
+	// No rule is asked about a workload whose lease has ended.
 	for _, w := range n.workloads {
 		if w.id() != q.Workload {
 			continue
 		}
-		// No rule is asked about a workload whose lease has ended.
 		if _, err := n.identities.Validate(ctx, w.lease.ID); err != nil {
-			return none, "", fmt.Errorf("%w: every request of %s is refused: %w", errRules, q.Workload, err)
+			return none, fmt.Errorf("%w: every request of %s is refused: %w", errRules, q.Workload, err)
 		}
 	}
-	content := map[string][]byte{}
-	for name := range n.documents {
-		r, err := n.activeDocument(ctx, name)
-		if err != nil {
-			return none, "", err
-		}
-		content[name] = r
-	}
-	set, err := n.accessSet(content[docAccess])
-	if err != nil {
-		return none, "", err
-	}
-	emergency, err := emergencyPolicies(content[docEmergency])
-	if err != nil {
-		return none, "", err
-	}
-	if !restrictsNothing(emergency) {
-		set.Layers = append(set.Layers, policy.Layer{Name: docEmergency, Mode: policy.Guard, Policies: emergency})
-	}
-	engine, err := policy.New(append(egress.ObligationTypes(), policy.WithStandardFunctions())...)
-	if err != nil {
-		return none, "", err
-	}
-	schema, err := egress.Schema()
-	if err != nil {
-		return none, "", err
-	}
-	program, err := engine.Compile(ctx, set, schema)
-	if err != nil {
-		return none, "", err
-	}
-	decision, trace, err := program.Explain(ctx, input(id, q))
-	// An indeterminate decision still has a trace that says why.
-	return decision, trace.Text(), err
-}
-
-// input is the Input the Decider would judge for q: host names in lower case
-// without a final dot, and no port for a name to resolve.
-func input(id gateway.Identity, q Question) egress.Input {
-	q.Host = strings.ToLower(strings.TrimSuffix(q.Host, "."))
 	if q.Action == egress.ActionResolve {
-		q.Port = 0
+		resolution, err := n.decider.Resolve(ctx, id, q.Host)
+		return egress.Explanation{Verdict: gateway.Verdict{Allow: resolution.Allow}}, err
 	}
-	in := egress.Input{
-		Action:      q.Action,
-		Subject:     egress.Subject{ID: id.ID, Tenant: id.Tenant, Attributes: id.Attributes},
-		Destination: egress.Destination{Host: q.Host, Port: q.Port},
+	if q.Port < 1 || q.Port > math.MaxUint16 {
+		return none, fmt.Errorf("%w: port %d", errRules, q.Port)
 	}
-	if q.Action == egress.ActionRequest {
-		in.Request = &egress.Request{Method: q.Method, Scheme: q.Scheme, Path: q.Path, Resource: map[string]string{}}
+	// What the gateway would pass. It writes host names in lower case without
+	// a final dot.
+	op := gateway.Operation{
+		Identity: id, Entry: gateway.EntryProxy, Protocol: gateway.ProtocolConnect,
+		Host: strings.ToLower(strings.TrimSuffix(q.Host, ".")), Port: uint16(q.Port),
 	}
-	return in
-}
-
-// activeDocument reads the active content from wherever this node reads it.
-func (n *Node) activeDocument(ctx context.Context, name string) ([]byte, error) {
-	r, _, err := n.documents[name].load(ctx, revisions.Head{})
-	return r.Content, err
+	switch q.Action {
+	case egress.ActionConnect:
+		// A host that cannot be tunneled is going to be inspected.
+		op.WillInspect = !n.tunnels(op)
+	case egress.ActionRequest:
+		op.Protocol, op.Inspected = gateway.ProtocolHTTP, true
+		op.Method, op.Scheme, op.Path = q.Method, q.Scheme, q.Path
+		if q.Endpoint != "" {
+			op.Entry, op.Endpoint = gateway.EntryEndpoint, q.Endpoint
+		}
+	default:
+		return none, fmt.Errorf("%w: unknown action %q", errRules, q.Action)
+	}
+	return n.decider.Explain(ctx, op)
 }

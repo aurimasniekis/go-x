@@ -58,6 +58,8 @@ func (n *Node) writeWorkloadFiles(ctx context.Context) error {
 			"UPSTREAM_CA=" + quote(filepath.Join(out, "upstream-ca.pem")),
 			"PORT=" + strconv.Itoa(int(w.network.tlsPort)),
 			"DNS_PORT=" + strconv.Itoa(int(w.network.dnsPort)),
+			"STATUS_URL=" + quote(n.endpointURL),
+			"TOKEN=" + quote(w.token),
 		}
 		if err := n.writeEnv(filepath.Join(out, w.name+".env"), env); err != nil {
 			return err

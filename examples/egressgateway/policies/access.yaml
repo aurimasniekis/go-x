@@ -45,3 +45,7 @@ rules:
       obligations:
         - type: tls.mode
           parameters: {mode: passthrough}
+  - id: status
+    description: A service endpoint, for a client that takes a base URL and no proxy.
+    when: action == "http.request" && endpoint == "status" && request.method == "GET"
+    result: {effect: allow}
