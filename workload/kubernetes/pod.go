@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/big"
 	"reflect"
 	"slices"
 	"strconv"
@@ -320,6 +321,67 @@ func containerFields() []string {
 	}
 }
 
+// networkAnnotations ask a plugin such as Multus for networks besides the
+// cluster's, which no policy of this module restricts.
+func networkAnnotations() []string {
+	return []string{"k8s.v1.cni.cncf.io/networks", "v1.multus-cni.io/default-network"}
+}
+
+// asAsked returns want if every limit of want is the same in got, whatever else
+// got limits, and got if not.
+func asAsked(got, want *resources) *resources {
+	if want == nil {
+		return nil
+	}
+	if got == nil {
+		return got
+	}
+	for name, q := range want.Limits {
+		if !sameQuantity(got.Limits[name], q) {
+			return got
+		}
+	}
+	return want
+}
+
+// sameQuantity reports whether two Kubernetes quantities are the same amount,
+// such as "1000m" and "1".
+func sameQuantity(a, b string) bool {
+	x, ok := quantity(a)
+	y, also := quantity(b)
+	return ok && also && x.Cmp(y) == 0
+}
+
+func quantity(s string) (*big.Rat, bool) {
+	number := strings.TrimRight(s, "numkMGTPEKi")
+	factor := new(big.Rat)
+	switch suffix := s[len(number):]; suffix {
+	case "":
+		factor.SetInt64(1)
+	case "n":
+		factor.SetFrac64(1, 1_000_000_000)
+	case "u":
+		factor.SetFrac64(1, 1_000_000)
+	case "m":
+		factor.SetFrac64(1, 1000)
+	default:
+		decimal := map[string]int64{"k": 1, "M": 2, "G": 3, "T": 4, "P": 5, "E": 6}
+		binary := map[string]uint{"Ki": 10, "Mi": 20, "Gi": 30, "Ti": 40, "Pi": 50, "Ei": 60}
+		if n, ok := decimal[suffix]; ok {
+			factor.SetInt(new(big.Int).Exp(big.NewInt(1000), big.NewInt(n), nil))
+		} else if n, ok := binary[suffix]; ok {
+			factor.SetInt(new(big.Int).Lsh(big.NewInt(1), n))
+		} else {
+			return nil, false
+		}
+	}
+	v, ok := new(big.Rat).SetString(number)
+	if !ok {
+		return nil, false
+	}
+	return v.Mul(v, factor), true
+}
+
 var errChangedPod = errors.New("the Pod is not as it was created")
 
 // samePod compares the Pod as the server has it with what was asked for.
@@ -352,6 +414,11 @@ func samePod(raw json.RawMessage, want pod, added map[string]string) error {
 			}
 		}
 	}
+	for _, key := range networkAnnotations() {
+		if _, ok := got.Metadata.Annotations[key]; ok {
+			return changed("annotation " + key + ", which attaches another network")
+		}
+	}
 	labels := maps.Clone(want.Metadata.Labels)
 	maps.Copy(labels, added)
 	if !maps.Equal(got.Metadata.Labels, labels) {
@@ -378,10 +445,11 @@ func samePod(raw json.RawMessage, want pod, added map[string]string) error {
 			}
 		}
 	}
-	// A LimitRange may add limits where none were asked for.
+	// A LimitRange may add limits where none were asked for, and the server
+	// writes quantities its own way.
 	for i := range g.Containers {
-		if i < len(w.Containers) && w.Containers[i].Resources == nil {
-			g.Containers[i].Resources = nil
+		if i < len(w.Containers) {
+			g.Containers[i].Resources = asAsked(g.Containers[i].Resources, w.Containers[i].Resources)
 		}
 	}
 	for i := range g.InitContainers {

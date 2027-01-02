@@ -39,6 +39,11 @@ type Cluster struct {
 	// TopologyLabels copies the zone and region of the node to a Pod when it is
 	// scheduled, as the admission plugin of Kubernetes 1.35 does.
 	TopologyLabels bool
+	// GateSaid is called when a start gate says something, before it can be
+	// read.
+	GateSaid func(c *Cluster)
+	// Interfaces are network interfaces that Pods have besides eth0.
+	Interfaces []string
 	// AdminVersions are the versions of policy.networking.k8s.io that are
 	// installed; none is installed by default.
 	AdminVersions []string
@@ -91,7 +96,7 @@ func New() *Cluster {
 	c.server = httptest.NewServer(c)
 	for _, ns := range []string{"default", "kube-system", "gw", "work", "ctl", "host"} {
 		labels := map[string]any{"kubernetes.io/metadata.name": ns}
-		if ns == "work" {
+		if ns == "work" || ns == "ctl" {
 			labels["pod-security.kubernetes.io/enforce"] = "restricted"
 		}
 		c.Put("/api/v1/namespaces/"+ns, Object{"metadata": Object{"name": ns, "labels": labels}})

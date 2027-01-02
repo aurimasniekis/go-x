@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aurimasniekis/go-x/workload/kubernetes/internal/kube"
 )
@@ -269,13 +270,15 @@ func selector(labels map[string]string) string {
 }
 
 // Sweep removes what is left of workload generations that keep does not claim,
-// and of validations that no running call holds. It returns how many workload
-// generations it removed.
+// and of validations that no running call of this Platform holds and that are
+// older than one can take, so that a [Platform.Validate] of another process
+// with the same prefix is left alone. It kills what still runs of a removed
+// generation. It returns how many workload generations it removed.
 func (p *Platform) Sweep(ctx context.Context, keep func(id string, generation int64) bool) (int, error) {
 	if keep == nil {
 		return 0, fmt.Errorf("%w: a nil keep would remove everything", ErrInvalidOption)
 	}
-	_, generations, err := p.inventory(ctx, "")
+	objects, generations, err := p.inventory(ctx, "")
 	errs := []error{err}
 	removed := 0
 	for _, name := range slices.Sorted(maps.Keys(generations)) {
@@ -298,6 +301,9 @@ func (p *Platform) Sweep(ctx context.Context, keep func(id string, generation in
 				continue
 			}
 		}
+		if g.id == "" && p.young(objects[name]) {
+			continue
+		}
 		if !p.claim(name) {
 			continue
 		}
@@ -314,6 +320,19 @@ func (p *Platform) Sweep(ctx context.Context, keep func(id string, generation in
 		return removed, fmt.Errorf("kubernetes: sweep: %w", err)
 	}
 	return removed, nil
+}
+
+// young reports whether the objects of a validation may belong to one that
+// still runs: the first of them is younger than a validation can take.
+func (p *Platform) young(list []found) bool {
+	var first time.Time
+	for i := range list {
+		created, err := time.Parse(time.RFC3339, list[i].meta.CreationTimestamp)
+		if err == nil && (first.IsZero() || created.Before(first)) {
+			first = created
+		}
+	}
+	return !first.IsZero() && p.clock.Now().Sub(first) < 2*(p.gateTimeout+p.callTimeout)
 }
 
 // sweepOne removes a generation, whatever attempts to prepare it left.

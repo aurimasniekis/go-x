@@ -69,7 +69,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 		return Run(ctx, Config{
 			Rounds: *rounds, Deadline: *deadline, Interval: *interval, UID: getenv(UIDEnv),
 			Read:  func() (Input, bool, error) { return readInput(*input) },
-			Probe: Probe, Now: time.Now, Sleep: sleep, Out: stdout,
+			Probe: Probe, Now: time.Now, Sleep: sleep, Out: stdout, Interfaces: interfaces,
 		})
 	case RoleControl:
 		interval := f.Duration("interval", 500*time.Millisecond, "between rounds")
@@ -171,6 +171,22 @@ func readInput(name string) (Input, bool, error) {
 		return Input{}, false, nil
 	}
 	return ParseInput(data)
+}
+
+// interfaces names the network interfaces that are up, without the loopback. A
+// kernel may show tunnel devices that are down in every network namespace.
+func interfaces() ([]string, error) {
+	all, err := net.Interfaces()
+	if err != nil {
+		return nil, fmt.Errorf("list the interfaces: %w", err)
+	}
+	var names []string
+	for _, i := range all {
+		if i.Flags&net.FlagUp != 0 && i.Flags&net.FlagLoopback == 0 {
+			names = append(names, i.Name)
+		}
+	}
+	return names, nil
 }
 
 var errInputSize = errors.New("the input is too large")

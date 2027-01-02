@@ -13,6 +13,7 @@ import (
 	"github.com/aurimasniekis/go-x/clock"
 	"github.com/aurimasniekis/go-x/workload/isolation"
 	"github.com/aurimasniekis/go-x/workload/kubernetes/internal/evidence"
+	"github.com/aurimasniekis/go-x/workload/kubernetes/internal/kube"
 )
 
 // The defaults of the options.
@@ -189,15 +190,31 @@ func WithCanary(canaries ...netip.AddrPort) Option {
 	}
 }
 
+// acceptable are the guarantees for which [WithAcceptReached] makes sense on a
+// cluster. What reaches any other one means that the policies or the Pod do
+// not isolate.
+func acceptable() []isolation.Guarantee {
+	return []isolation.Guarantee{isolation.NoHost, isolation.NoMetadata, isolation.NoVsock}
+}
+
 // WithAcceptReached accepts that an attempt reached what these guarantees
 // forbid. A waiver in the profile covers only what could not be shown: a
 // workload is refused when an attempt succeeds, also with its guarantee waived.
-// With this option and the waiver both, it runs, and a warning is logged.
+// With this option and the waiver both, it runs, the finding stays missing and
+// a warning is logged (see [WithLogger]).
+//
+// It takes these; New refuses any other with [ErrInvalidOption]:
+//
+//   - [isolation.NoHost]: the workload's node answers it, such as a socket
+//     that is tied to its interface.
+//   - [isolation.NoMetadata]: a metadata address answers it.
+//   - [isolation.NoVsock]: a vsock socket can be made in the Pod. It reaches
+//     the host of a virtual machine; see [WithSeccompProfile] to close it.
 func WithAcceptReached(guarantees ...isolation.Guarantee) Option {
 	return func(c *config) error {
 		for _, g := range guarantees {
-			if !slices.Contains(isolation.Guarantees(), g) {
-				return fmt.Errorf("%w: no guarantee %q", ErrInvalidOption, g)
+			if !slices.Contains(acceptable(), g) {
+				return fmt.Errorf("%w: what reaches %q cannot be accepted", ErrInvalidOption, kube.Clean(string(g)))
 			}
 		}
 		c.accepted = append(c.accepted, guarantees...)
@@ -313,6 +330,8 @@ func checkArguments(gw Gateway, ns Namespaces, helper string, c *config) error {
 		return bad("namespace")
 	case ns.Workload == ns.Control || ns.Workload == gw.Namespace || ns.Workload == c.hostNamespace:
 		return bad("the workload namespace holds nothing but workloads")
+	case ns.Control == gw.Namespace || c.hostNamespace == ns.Control || c.hostNamespace == gw.Namespace:
+		return bad("the control and the host control namespace are their own")
 	case c.hostNamespace != "" && c.canaryPort != 0:
 		return bad("WithHostControl brings its own canary: WithNodeCanary is for without it")
 	case len(gw.Selector) == 0:
@@ -364,7 +383,9 @@ func New(api API, gw Gateway, ns Namespaces, network Network, helperImage string
 	gw.Selector = maps.Clone(gw.Selector)
 	c.canaries = slices.Clone(c.canaries)
 	support := isolation.Experimental
-	if _, ok := network.(interface{ Proven(evidence.Token) }); ok {
+	// The receiver, so that a type that embeds a tested network and does
+	// something else is not taken for it.
+	if proven, ok := network.(interface{ Proven(evidence.Token) any }); ok && proven.Proven(evidence.Token{}) == any(network) {
 		support = isolation.Unverified
 	}
 	p := &Platform{

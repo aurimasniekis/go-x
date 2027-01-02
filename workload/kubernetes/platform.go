@@ -178,7 +178,7 @@ func (p *Platform) namespace(ctx context.Context, name string, restricted bool) 
 	if restricted && n.Metadata.Labels["pod-security.kubernetes.io/enforce"] != "restricted" {
 		return objectMeta{}, violations{{
 			Guarantee: isolation.FixedNetwork,
-			Reason:    "the workload namespace does not enforce the Pod Security Standard restricted",
+			Reason:    "the namespace " + name + " does not enforce the Pod Security Standard restricted",
 			Remedy:    "label the namespace pod-security.kubernetes.io/enforce=restricted",
 		}}.refuse("kubernetes")
 	}

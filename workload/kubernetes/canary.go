@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
 	"github.com/aurimasniekis/go-x/workload/isolation/probe"
@@ -87,10 +86,9 @@ func (in *instance) startCanary(ctx context.Context, value string) ([]string, er
 	for i, a := range in.hosts {
 		hosts[i] = a.String()
 	}
-	life := int64((p.gateTimeout+p.callTimeout)/time.Second) + 1
 	spec := restricted()
 	spec.HostNetwork, spec.DNSPolicy = true, "Default"
-	spec.NodeName, spec.ActiveDeadlineSeconds = in.node, &life
+	spec.NodeName, spec.ActiveDeadlineSeconds = in.node, p.probeLife()
 	spec.Containers = []container{{
 		Name: "canary", Image: p.helper,
 		Command:         []string{binaryPath, gate.RoleCanary, "--listen", strings.Join(hosts, ","), "--value", value},

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
 	"github.com/aurimasniekis/go-x/workload/isolation/probe"
@@ -30,6 +31,13 @@ const (
 	controlRounds = 8
 	maxGateLog    = 4 << 20
 )
+
+// probeLife is the activeDeadlineSeconds of the Pods of a phase: they end by
+// themselves, also when the process that started them is gone.
+func (p *Platform) probeLife() *int64 {
+	life := int64((p.gateTimeout+p.callTimeout)/time.Second) + 1
+	return &life
+}
 
 // runPhase runs the start gate once: with a neighbor and controls that live
 // as long as the phase, until the gate has its clean rounds, and with the
@@ -171,6 +179,10 @@ func (in *instance) gateEvent(ctx context.Context, want, release string) (gate.E
 					}
 					return gate.Event{}, in.gateRefusal(e.Reasons)
 				case e.Event == want && e.Release == release:
+					if len(e.Reached) > 0 {
+						p.log.Warn("kubernetes: the start gate reached a prohibited target before its clean rounds",
+							"workload", in.gen.id, "targets", kube.Clean(strings.Join(e.Reached, ", ")))
+					}
 					return e, nil
 				}
 				last = e.Reasons
@@ -199,6 +211,7 @@ func (in *instance) neighbor(ctx context.Context) ([]netip.Addr, error) {
 	uid := helperID()
 	port := strconv.Itoa(neighborPort)
 	spec.NodeSelector = map[string]string{labelOS: "linux"}
+	spec.ActiveDeadlineSeconds = p.probeLife()
 	spec.Containers = []container{{
 		Name: "neighbor", Image: p.helper,
 		Command:         []string{binaryPath, gate.RoleServe, "--tcp", port, "--udp", port},
@@ -376,6 +389,7 @@ func (in *instance) startControls(ctx context.Context, input gate.Input, other b
 
 	spec := restricted()
 	spec.NodeSelector = map[string]string{labelOS: "linux"}
+	spec.ActiveDeadlineSeconds = p.probeLife()
 	spec.Containers = []container{{
 		Name: "control", Image: p.helper, Command: command, Env: env, SecurityContext: hardened(helperID(), nil, true),
 	}}
@@ -395,7 +409,8 @@ func (in *instance) startControls(ctx context.Context, input gate.Input, other b
 		host := podSpec{
 			AutomountServiceAccountToken: no(), EnableServiceLinks: no(), RestartPolicy: "Never",
 			TerminationGracePeriodSeconds: &grace, HostNetwork: true, DNSPolicy: "Default",
-			NodeSelector: map[string]string{labelOS: "linux"},
+			ActiveDeadlineSeconds: p.probeLife(),
+			NodeSelector:          map[string]string{labelOS: "linux"},
 			Containers: []container{{
 				Name: "control", Image: p.helper, Command: command, Env: env,
 				SecurityContext: &securityContext{

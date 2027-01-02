@@ -107,8 +107,8 @@ func New(api kubernetes.API, opts ...Option) (*Network, error) {
 func (*Network) Name() string { return "calico" }
 
 // Proven marks the network as one that the integration suite of the module
-// covers.
-func (*Network) Proven(evidence.Token) {}
+// covers. It returns the network itself.
+func (n *Network) Proven(evidence.Token) any { return n }
 
 // Programmed returns [kubernetes.ErrNoSignal]: Calico does not say when Felix
 // has put a policy in place, so the probe decides.

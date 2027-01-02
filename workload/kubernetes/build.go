@@ -99,7 +99,9 @@ func (in *instance) build(ctx context.Context) error {
 	p := in.p
 	var gwNamespace objectMeta
 	for _, n := range []string{p.gateway.Namespace, p.namespaces.Workload, p.namespaces.Control} {
-		m, err := p.namespace(ctx, n, n == p.namespaces.Workload)
+		// Whoever has the platform's account can create Pods in both: neither
+		// may admit a privileged one.
+		m, err := p.namespace(ctx, n, n != p.gateway.Namespace)
 		if err != nil {
 			return err
 		}
@@ -108,7 +110,7 @@ func (in *instance) build(ctx context.Context) error {
 		}
 	}
 	if err := p.network.Baseline(ctx, p.namespaces.Workload); err != nil {
-		return fmt.Errorf("kubernetes: default deny: %w", err)
+		return in.unshown(fmt.Errorf("kubernetes: default deny: %w", err))
 	}
 	// The anchor in the workload namespace comes first: whoever has it has the
 	// generation.
@@ -316,6 +318,11 @@ func (in *instance) refuseIfFailing() error {
 		if _, waived := in.plan.profile.Waive[g]; waived {
 			switch {
 			case len(e.reached) == 0:
+				if !e.warned && slices.Contains(e.by, isolation.ByConfig) {
+					e.warned = true
+					in.p.log.Warn("kubernetes: the settings disprove a waived guarantee",
+						"workload", in.gen.id, "guarantee", g, "detail", e.told())
+				}
 				continue
 			case slices.Contains(in.p.accepted, g):
 				if !e.warned {

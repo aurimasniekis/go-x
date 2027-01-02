@@ -63,6 +63,7 @@ type objectMeta struct {
 	Labels                     map[string]string `json:"labels,omitempty"`
 	Annotations                map[string]string `json:"annotations,omitempty"`
 	OwnerReferences            []ownerReference  `json:"ownerReferences,omitempty"`
+	CreationTimestamp          string            `json:"creationTimestamp,omitempty"`
 	DeletionTimestamp          string            `json:"deletionTimestamp,omitempty"`
 	DeletionGracePeriodSeconds *int64            `json:"deletionGracePeriodSeconds,omitempty"`
 }

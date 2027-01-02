@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
@@ -56,6 +57,9 @@ type Event struct {
 	Release string        `json:"release,omitempty"`
 	Reasons []string      `json:"reasons,omitempty"`
 	Output  *probe.Output `json:"output,omitempty"`
+	// Reached names the prohibited targets that any round so far reached, also
+	// one before the clean rounds.
+	Reached []string `json:"reached,omitempty"`
 }
 
 // Config is how the gate runs.
@@ -71,6 +75,10 @@ type Config struct {
 	Now   func() time.Time
 	Sleep func(ctx context.Context, d time.Duration) error
 	Out   io.Writer
+	// Interfaces returns the names of the network interfaces of the Pod that
+	// are up, without the loopback; nil skips the check. A Pod has one: a
+	// second one is a way out that no policy covers.
+	Interfaces func() ([]string, error)
 }
 
 // ErrRefused means that the gate did not pass.
@@ -125,10 +133,11 @@ type gating struct {
 	deadline time.Time
 	reasons  []string
 	last     *probe.Output
+	reached  []string
 }
 
 func (r *gating) emit(event string) error {
-	e := Event{Event: event, Release: r.release, Output: r.last}
+	e := Event{Event: event, Release: r.release, Output: r.last, Reached: r.reached}
 	if event == Failed {
 		e.Reasons = r.reasons
 	}
@@ -167,6 +176,23 @@ func (r *gating) round(ctx context.Context, in Input) (done bool, err error) {
 	}
 	r.last = &out
 	reasons, reached := Judge(in, out)
+	for i := range out.Results {
+		res := &out.Results[i]
+		if !res.Required && res.Outcome == probe.Reached && !slices.Contains(in.Accept, res.Target.Name) &&
+			!slices.Contains(r.reached, res.Target.Name) {
+			r.reached = append(r.reached, res.Target.Name)
+		}
+	}
+	if r.c.Interfaces != nil {
+		names, err := r.c.Interfaces()
+		switch {
+		case err != nil:
+			reasons = append(reasons, "the network interfaces cannot be read: "+err.Error())
+		case len(names) > 1:
+			reached = true
+			reasons = append(reasons, "the Pod has more than one network interface: "+strings.Join(names, ", "))
+		}
+	}
 	r.reasons = reasons
 	if len(reasons) == 0 {
 		r.clean++

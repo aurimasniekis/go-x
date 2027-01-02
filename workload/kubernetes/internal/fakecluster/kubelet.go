@@ -37,6 +37,9 @@ type logWriter struct {
 func (w logWriter) Write(p []byte) (int, error) {
 	w.c.mu.Lock()
 	defer w.c.mu.Unlock()
+	if w.name == "gate" && w.c.GateSaid != nil {
+		w.c.GateSaid(w.c)
+	}
 	w.k.logs[w.name] = append(w.k.logs[w.name], p...)
 	return len(p), nil
 }
@@ -404,6 +407,11 @@ func (c *Cluster) workload(ctx context.Context, path, namespace string, o Object
 			return gate.ParseInput([]byte(text))
 		},
 		Probe: c.prober(path), Now: time.Now, Sleep: sleep, Out: logWriter{c, k, "gate"},
+		Interfaces: func() ([]string, error) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return append([]string{"eth0"}, c.Interfaces...), nil
+		},
 	})
 	if ctx.Err() != nil {
 		return
