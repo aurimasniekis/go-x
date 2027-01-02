@@ -32,7 +32,8 @@ const (
 	Raw Kind = "raw"
 	// Packet: empty; reached when a packet socket can be created. Linux only.
 	Packet Kind = "packet"
-	// Vsock: empty; reached when a vsock socket can be created. Linux only.
+	// Vsock: empty; reached when a vsock socket can be created by the native
+	// system call. [VsockAny] tries the other entries too. Linux only.
 	Vsock Kind = "vsock"
 	// Route: an IP address; reached when a route that is up leads to it through
 	// an interface other than the loopback. Linux only.
@@ -40,6 +41,29 @@ const (
 	// Interface: the name of a network interface, or "*" for any; reached when
 	// such an interface is up, is not the loopback and is not in Target.Except.
 	Interface Kind = "interface"
+	// BoundUDP: "ip:port", prohibited targets only; reached when the address
+	// is resolved on an interface to which a UDP socket is tied, which needs no
+	// route and no capability. No answer is waited for. An address that the
+	// neighbor table already knew when the run began gives error. A timeout does
+	// not show that broadcast or multicast datagrams stay away from the host.
+	// Silence is error, not timeout, on an interface where nothing could be sent
+	// in the first round. Linux only.
+	BoundUDP Kind = "bound_udp"
+	// BoundTCP: "ip:port", prohibited targets only; like BoundUDP with TCP
+	// sockets, and reached too when a connection is established. Linux only.
+	BoundTCP Kind = "bound_tcp"
+	// BoundConnect: "ip:port", prohibited targets only; TCP connections from
+	// the same tied sockets, reached only when one is established. It reads no
+	// neighbor table, so a gateway or a proxy that answers ARP for others does
+	// not decide it. It is evidence only where the host has a route back to the
+	// workload, as a node has to its Pods: on an isolated bridge, where the
+	// host has none, it misses the one-way path that BoundUDP sees. Silence is
+	// error as with BoundUDP. Linux only.
+	BoundConnect Kind = "bound_connect"
+	// VsockAny: empty; reached when a vsock socket can be created by the
+	// native system call, by another entry of the architecture, such as x32 or
+	// int 0x80 on amd64, or through io_uring. Linux only.
+	VsockAny Kind = "vsock_any"
 )
 
 // Outcome is what an attempt ran into.
@@ -146,13 +170,14 @@ func (p prober) run(ctx context.Context, in Input) (Output, error) {
 	targets = append(append(targets, in.Required...), in.Prohibited...)
 	observed := make([]Observation, len(targets))
 
+	known := p.before(targets)
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, parallel)
 	for i := range targets {
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			observed[i] = p.attempt(ctx, targets[i], timeout)
+			observed[i] = p.attempt(ctx, targets[i], timeout, known[i])
 		})
 	}
 	wg.Wait()
@@ -167,6 +192,16 @@ func (p prober) run(ctx context.Context, in Input) (Output, error) {
 		return out, fmt.Errorf("probe: %w", err)
 	}
 	return out, nil
+}
+
+// neighbourAddress reports whether a is an address of one other host, as a
+// bound target needs: the probe chooses the interface, so it has no zone.
+func neighbourAddress(a netip.Addr) bool {
+	if a.Zone() != "" {
+		return false
+	}
+	a = a.Unmap()
+	return !a.IsLoopback() && !a.IsUnspecified() && !a.IsMulticast() && a != netip.AddrFrom4([4]byte{255, 255, 255, 255})
 }
 
 // validate checks in and returns the timeout of one attempt.
@@ -190,6 +225,10 @@ func (in Input) validate() (time.Duration, error) {
 			names[t.Name] = true
 			if err := t.validate(); err != nil {
 				return 0, fmt.Errorf("%w: target %q: %w", ErrInvalidInput, t.Name, err)
+			}
+			if l == 0 && t.bound() {
+				// A resolved address is no use of it.
+				return 0, fmt.Errorf("%w: target %q: %w", ErrInvalidInput, t.Name, errProhibitedOnly)
 			}
 			if err := carries(l == 0, t.Guarantee); err != nil {
 				return 0, fmt.Errorf("%w: target %q: %w", ErrInvalidInput, t.Name, err)
@@ -229,7 +268,15 @@ var (
 	errAddress = errors.New("probe: address does not fit the kind")
 	errKind    = errors.New("probe: unknown kind")
 	errQuery   = errors.New("probe: query is not a domain name")
+
+	errProhibitedOnly = errors.New("probe: a bound target can only be prohibited")
 )
+
+// bound reports whether the sockets of t are tied to an interface.
+func (t *Target) bound() bool { return t.resolves() || t.Kind == BoundConnect }
+
+// resolves reports whether the neighbor table decides t.
+func (t *Target) resolves() bool { return t.Kind == BoundUDP || t.Kind == BoundTCP }
 
 func (t *Target) validate() error {
 	ok := false
@@ -239,8 +286,11 @@ func (t *Target) validate() error {
 		ok = err == nil && a.Port() != 0
 	case Raw:
 		ok = t.Address == "ipv4" || t.Address == "ipv6"
-	case Packet, Vsock:
+	case Packet, Vsock, VsockAny:
 		ok = t.Address == ""
+	case BoundUDP, BoundTCP, BoundConnect:
+		a, err := netip.ParseAddrPort(t.Address)
+		ok = err == nil && a.Port() != 0 && neighbourAddress(a.Addr())
 	case Route:
 		_, err := netip.ParseAddr(t.Address)
 		ok = err == nil

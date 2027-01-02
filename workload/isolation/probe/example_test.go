@@ -57,6 +57,23 @@ func ExampleRun() {
 	// network.no_host missing host service: reached a prohibited target
 }
 
+// A bound target sends from a socket tied to each interface and looks whether
+// the address was resolved there, so a route is not needed. Its finding names
+// the probe behind it. This example judges what such a probe saw.
+func ExampleOutput_Findings() {
+	target := probe.Target{
+		Name: "host", Kind: probe.BoundUDP, Address: "192.0.2.1:53", Guarantee: isolation.NoHost,
+	}
+	control := []probe.Observation{{Target: target, Outcome: probe.Reached, TimeoutMillis: 2000}}
+	inside := probe.Output{Results: []probe.Result{{
+		Target: target, Outcome: probe.TimedOut, TimeoutMillis: 2000,
+	}}}
+	for _, f := range inside.Judge(control).Findings() {
+		fmt.Println(f.Guarantee, f.Level, f.Probes)
+	}
+	// Output: network.no_host enforced [bound_udp]
+}
+
 // A helper inside the sandbox reads JSON and writes JSON. Without a control a
 // prohibited target shows nothing, even when it is not there.
 func ExampleServe() {

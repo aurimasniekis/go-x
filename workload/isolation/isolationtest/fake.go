@@ -282,11 +282,16 @@ func (f *Fake) Capabilities(ctx context.Context) (isolation.Capabilities, error)
 func (f *Fake) report(p isolation.Profile) isolation.Report {
 	r := isolation.Report{Platform: "isolationtest fake", Support: isolation.Unverified, At: time.Now().UTC()}
 	for _, g := range isolation.Guarantees() {
+		var probes []string
+		if kind, ok := neededProbe(g); ok {
+			probes = []string{string(kind)}
+		}
 		r.Findings = append(r.Findings, isolation.Finding{
 			Guarantee: g,
 			Level:     isolation.Enforced,
 			Evidence:  []isolation.Evidence{isolation.ByConfig, isolation.ByProbe},
 			Detail:    "fake: nothing is isolated",
+			Probes:    probes,
 		})
 	}
 	return r.WithWaivers(p)

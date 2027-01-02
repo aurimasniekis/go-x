@@ -82,7 +82,8 @@ func remedy(g Guarantee) string {
 	case NoForeignDNS:
 		return "let the gateway be the only resolver of the workload and block every other one"
 	case NoHost:
-		return "use a network without an address of the host, and do not share host namespaces"
+		return "use a network without an address of the host and without IPv6, set net.ipv4.conf.all.rp_filter " +
+			"to 1 or 2 on that host, and do not share host namespaces"
 	case NoRawSockets:
 		return "drop the raw network capability of the workload"
 	case NoVsock:
