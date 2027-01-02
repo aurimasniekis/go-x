@@ -65,7 +65,6 @@ func TestFailedPhaseIsNoProof(t *testing.T) {
 				e := newEnv(t, kubernetes.WithCallTimeout(time.Second))
 				in := e.running(t, launch("a"))
 				pod := e.pod(t)
-				e.c.Do(func(c *fakecluster.Cluster) { c.KeepPods = true })
 				e.c.Change(pod, func(o fakecluster.Object) {
 					status := fakecluster.Map(o, "status")
 					status["phase"], status["reason"] = "Failed", reason
@@ -77,6 +76,56 @@ func TestFailedPhaseIsNoProof(t *testing.T) {
 				unconfirmed(t, in)
 			})
 		}
+	}
+}
+
+// fail writes the phase "Failed" as the Pod garbage collector does, with the
+// workload's container still shown running.
+func fail(e *env, pod string) {
+	e.c.Change(pod, func(o fakecluster.Object) {
+		status := fakecluster.Map(o, "status")
+		status["phase"] = "Failed"
+		status["conditions"] = []any{fakecluster.Object{"type": "DisruptionTarget", "status": "True", "reason": "DeletionByPodGC"}}
+	})
+}
+
+// The API server removes an ended Pod at once, so the platform's own deletion
+// of one shows nothing: not in Close, and not when the phase is written between
+// the read of the Pod and its deletion.
+func TestDeletingAnEndedPodIsNoProof(t *testing.T) {
+	t.Parallel()
+	for name, between := range map[string]bool{"read as ended": false, "ended before the deletion": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// The checks are held off, so that it is Close that meets the Pod.
+			e := newEnv(t, kubernetes.WithCheckInterval(time.Hour), kubernetes.WithLostAfter(3*time.Hour))
+			deny := func(m, path string) (int, string) {
+				if m == "WATCH" && strings.HasSuffix(path, "/work/pods") {
+					return http.StatusForbidden, "Forbidden"
+				}
+				return 0, ""
+			}
+			e.c.Do(func(c *fakecluster.Cluster) { c.Deny = deny })
+			in := e.running(t, launch("a"))
+			pod := e.pod(t)
+			if between {
+				e.c.Do(func(c *fakecluster.Cluster) {
+					c.Deny = func(m, path string) (int, string) {
+						if m == http.MethodDelete && strings.HasSuffix(path, pod) {
+							fail(e, pod)
+						}
+						return deny(m, path)
+					}
+				})
+			} else {
+				fail(e, pod)
+			}
+			if err := in.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			broken(t, in)
+			unconfirmed(t, in)
+		})
 	}
 }
 

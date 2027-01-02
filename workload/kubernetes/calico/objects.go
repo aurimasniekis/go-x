@@ -87,9 +87,11 @@ type tier struct {
 	} `json:"spec"`
 }
 
-// networkSet is a NetworkSet or a GlobalNetworkSet of Calico.
+// networkSet is a NetworkSet, a GlobalNetworkSet or a HostEndpoint of Calico.
 type networkSet struct {
 	Metadata meta `json:"metadata"`
+
+	kind string
 }
 
 // adminPolicy is a policy of policy.networking.k8s.io.

@@ -999,7 +999,20 @@ metadata:
 spec: {nets: ["0.0.0.0/0"]}
 `, s.suffix, s.gw), "apply", "-f", "-")
 	}
+	// A host endpoint of a node that does not exist, which changes nothing on
+	// any node: its labels are those of the gateway Pods, so that the selectors
+	// of the policies match its address too.
+	changes["calico-host-endpoint"] = func(string) {
+		kubectl(t, fmt.Sprintf(`apiVersion: crd.projectcalico.org/v1
+kind: HostEndpoint
+metadata:
+  name: widen-host-%s
+  labels: {app: gateway, projectcalico.org/orchestrator: k8s, pcns.kubernetes.io/metadata.name: %s}
+spec: {node: gox-no-such-node, expectedIPs: ["192.0.2.10"]}
+`, s.suffix, s.gw), "apply", "-f", "-")
+	}
 	unwidenAll := func() {
+		kubectl(t, "", "delete", "hostendpoints.crd.projectcalico.org", "widen-host-"+s.suffix, "--ignore-not-found")
 		kubectl(t, "", "delete", "globalnetworkpolicies.crd.projectcalico.org", "widen-all-"+s.suffix, "--ignore-not-found")
 		kubectl(t, "", "delete", "networksets.crd.projectcalico.org", "widen-set-"+s.suffix, "-n", s.gw, "--ignore-not-found")
 		kubectl(t, "", "delete", "globalnetworksets.crd.projectcalico.org", "widen-set-"+s.suffix, "--ignore-not-found")
@@ -1114,7 +1127,8 @@ func TestIntegrationKindEvicted(t *testing.T) {
 	in := started(t, p, s.launch("evict", "fill", "/scratch/fill"))
 	code, err := waited(t, in)
 	t.Logf("Wait = %d, %v", code, err)
-	if !errors.Is(err, kubernetes.ErrEvicted) {
+	// Stopped, and confirmed as such: nothing broke.
+	if !errors.Is(err, kubernetes.ErrEvicted) || errors.Is(err, isolation.ErrBroken) {
 		t.Errorf("Wait = %d, %v", code, err)
 	}
 	if err := in.Close(t.Context()); err != nil {

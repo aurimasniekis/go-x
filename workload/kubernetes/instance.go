@@ -286,7 +286,7 @@ func (in *instance) watch(ctx context.Context) {
 	for {
 		// A check may hang, so it may not decide how long the workload runs
 		// unchecked.
-		left := in.p.lostAfter - in.p.clock.Now().Sub(good)
+		left := in.deadline(good).Sub(in.p.clock.Now())
 		result := make(chan verdict, 1)
 		checkCtx, cancel := context.WithCancel(ctx)
 		in.tasks.Go(func() { result <- in.check(checkCtx) })
@@ -310,8 +310,12 @@ func (in *instance) watch(ctx context.Context) {
 			return
 		case v.unknown == nil:
 			good = in.p.clock.Now()
-		case in.p.clock.Now().Sub(good) >= in.p.lostAfter:
-			in.breakWith("the isolation could not be checked for too long: " + v.unknown.Error())
+		case !in.p.clock.Now().Before(in.deadline(good)):
+			why := "the isolation could not be checked for too long: "
+			if !in.evictedAt(nil).IsZero() {
+				why = evictedUnshown + ": "
+			}
+			in.breakWith(why + v.unknown.Error())
 			return
 		default:
 			in.warn("kubernetes: check failed", "error", v.unknown)
@@ -319,7 +323,7 @@ func (in *instance) watch(ctx context.Context) {
 		// A third of what is left at most, so that the next check has the rest
 		// to answer in: one that started when the time is up would break a
 		// healthy workload.
-		left = in.p.lostAfter - in.p.clock.Now().Sub(good)
+		left = in.deadline(good).Sub(in.p.clock.Now())
 		wait := max(min(in.p.interval, left/3), min(in.p.poll, left))
 		select {
 		case <-in.poke:
@@ -383,10 +387,6 @@ func (in *instance) check(ctx context.Context) verdict {
 	}
 	switch {
 	case kube.IsNotFound(err):
-		// An evicted Pod that the platform itself then removed.
-		if !in.evictedAt(nil).IsZero() && in.hasAsked() {
-			return verdict{ended: true, code: killedCode, err: ErrEvicted}
-		}
 		return verdict{broken: "the Pod was deleted"}
 	case err != nil:
 		return failed(err, "the Pod cannot be read")
@@ -411,6 +411,9 @@ func (in *instance) check(ctx context.Context) verdict {
 			v.err = ErrEvicted
 		}
 		return v
+	case released && s.Running == nil && got.Status.Phase == "Failed" && got.Status.evictedByKubelet():
+		// Ended by its kubelet for another reason than an eviction.
+		return verdict{ended: true, code: killedCode, err: ErrEvicted}
 	case got.Status.Phase == "Failed" || got.Status.Phase == "Succeeded":
 		return verdict{broken: "the Pod ended without the workload: " + kube.Clean(got.Status.Reason)}
 	case s.Running != nil && !released:
@@ -430,22 +433,29 @@ func (in *instance) evictedAt(got *pod) time.Time {
 }
 
 // checkEvicted waits for evidence that the workload of an evicted Pod stopped,
-// which may come after the eviction shows. Where the kubelet gives none for
-// half of "lost after", the platform deletes the Pod itself, so that its
-// absence shows it. Without either by the end of "lost after" the workload
-// counts as broken.
+// which may come after the eviction shows. Deleting the Pod would show nothing,
+// as the API server removes an ended Pod at once. Without evidence by the end
+// of "lost after" the workload counts as broken.
 func (in *instance) checkEvicted(ctx context.Context, got *pod, since time.Time) verdict {
 	if code, ok := in.stoppedBy(got); ok {
 		return verdict{ended: true, code: code, err: ErrEvicted}
 	}
-	switch age := in.p.clock.Now().Sub(since); {
-	case age >= in.p.lostAfter:
-		return verdict{broken: "the Pod was evicted and nothing shows that the workload stopped"}
-	case age >= in.p.lostAfter/2 && got.Metadata.DeletionTimestamp == "":
-		// A failure shows at the next check.
-		_, _ = in.deletePod(ctx, killGrace, got, nil)
+	if in.p.clock.Now().Sub(since) >= in.p.lostAfter {
+		return verdict{broken: evictedUnshown}
 	}
 	return in.checkAround(ctx)
+}
+
+const evictedUnshown = "the Pod was evicted and nothing shows that the workload stopped"
+
+// deadline is when a workload counts as broken without an answer: "lost after"
+// after the last good check or, for an evicted Pod, after the eviction was
+// first seen, which checks that fail do not put off.
+func (in *instance) deadline(good time.Time) time.Time {
+	if since := in.evictedAt(nil); !since.IsZero() && since.Before(good) {
+		good = since
+	}
+	return good.Add(in.p.lostAfter)
 }
 
 // checkAround reads what says which network the Pod has.

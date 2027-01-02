@@ -2,9 +2,11 @@ package calico
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
+	"math/bits"
 	"net/url"
 	"slices"
 	"strings"
@@ -52,6 +54,7 @@ const (
 	tiersPath      = "/tiers"
 	globalSetsPath = "/globalnetworksets"
 	setsPath       = "/networksets" // of every namespace
+	endpointsPath  = "/hostendpoints"
 )
 
 // passing names the tier "default" if it does not end in a deny: what no policy
@@ -72,19 +75,27 @@ func (n *Network) passing(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
+// networkSets are the sets of addresses: NetworkSets, GlobalNetworkSets and
+// HostEndpoints, whose addresses the selectors of policies match in the same
+// way.
 func (n *Network) networkSets(ctx context.Context) ([]networkSet, error) {
-	global, err := calicoList[networkSet](ctx, n, globalSetsPath)
-	if err != nil {
-		return nil, err
+	var all []networkSet
+	for _, of := range []struct{ path, kind string }{
+		{globalSetsPath, "GlobalNetworkSet"}, {setsPath, "NetworkSet"}, {endpointsPath, "HostEndpoint"},
+	} {
+		list, err := calicoList[networkSet](ctx, n, of.path)
+		if err != nil {
+			return nil, err
+		}
+		for i := range list {
+			list[i].kind = of.kind
+		}
+		all = append(all, list...)
 	}
-	namespaced, err := calicoList[networkSet](ctx, n, setsPath)
-	if err != nil {
-		return nil, err
-	}
-	return append(global, namespaced...), nil
+	return all, nil
 }
 
-// taken names the network sets that a peer, the Pods of a namespace with the
+// taken names the sets of addresses that a peer, the Pods of a namespace with the
 // labels, may stand for: Calico turns a peer into a selector over labels, which
 // sets match too. What cannot be decided counts as matching.
 func taken(sets []networkSet, namespace string, labels map[string]string) []string {
@@ -104,9 +115,9 @@ func taken(sets []networkSet, namespace string, labels map[string]string) []stri
 			}
 		}
 		if matching {
-			name := "Calico GlobalNetworkSet " + m.Name
+			name := "Calico " + sets[i].kind + " " + m.Name
 			if m.Namespace != "" {
-				name = "Calico NetworkSet " + m.Namespace + "/" + m.Name
+				name = "Calico " + sets[i].kind + " " + m.Namespace + "/" + m.Name
 			}
 			out = append(out, name+" matches a peer of the policy")
 		}
@@ -277,15 +288,15 @@ func allows(rules []calicoRule, relevant func(calicoRule) bool) bool {
 const copyPrefix = "knp.default."
 
 // calicoPolicies are the global policies and those of a namespace. kubernetes
-// are the names of the NetworkPolicies of the namespace: what Calico's API
-// server shows as a copy of one of them is judged as that. Anything else that
-// is named like a copy is judged as a policy of Calico: the name alone says
-// nothing.
-func (n *Network) calicoPolicies(ctx context.Context, namespace string, kubernetes []string) (global, namespaced []calicoPolicy, err error) {
+// are the NetworkPolicies of the namespace: what Calico's API server shows as a
+// copy of one of them is judged as that. A copy is known by its name and by the
+// UID that Calico derives from the original's; anything else that is named like
+// a copy is judged as a policy of Calico.
+func (n *Network) calicoPolicies(ctx context.Context, namespace string, kubernetes []networkPolicy) (global, namespaced []calicoPolicy, err error) {
 	if global, err = calicoList[calicoPolicy](ctx, n, "/globalnetworkpolicies"); err != nil {
 		return nil, nil, err
 	}
-	served, custom := false, false
+	served := false
 	for _, group := range groups() {
 		list, err := kube.List[calicoPolicy](ctx, n.api, group+"/namespaces/"+namespace+"/networkpolicies", "")
 		if kube.IsNotFound(err) {
@@ -295,14 +306,8 @@ func (n *Network) calicoPolicies(ctx context.Context, namespace string, kubernet
 			return nil, nil, fmt.Errorf("calico: list the policies of %s: %w", namespace, err)
 		}
 		served = true
-		// With custom resources of projectcalico.org only, that group holds the
-		// policies themselves and no copy of any.
-		custom = custom || group != apiServerGroup
-		if group == apiServerGroup && custom {
-			list = slices.DeleteFunc(list, func(p calicoPolicy) bool {
-				name, copied := strings.CutPrefix(p.Metadata.Name, copyPrefix)
-				return copied && slices.Contains(kubernetes, name)
-			})
+		if group == apiServerGroup {
+			list = slices.DeleteFunc(list, func(p calicoPolicy) bool { return isCopy(p.Metadata, kubernetes) })
 		}
 		namespaced = append(namespaced, list...)
 	}
@@ -312,12 +317,29 @@ func (n *Network) calicoPolicies(ctx context.Context, namespace string, kubernet
 	return global, namespaced, nil
 }
 
-func policyNames(list []networkPolicy) []string {
-	names := make([]string, len(list))
-	for i := range list {
-		names[i] = list[i].Metadata.Name
+// isCopy reports whether m is Calico's copy of one of the policies.
+func isCopy(m meta, originals []networkPolicy) bool {
+	name, named := strings.CutPrefix(m.Name, copyPrefix)
+	return named && slices.ContainsFunc(originals, func(p networkPolicy) bool {
+		uid, ok := copyUID(p.Metadata.UID)
+		return ok && p.Metadata.Name == name && m.UID == uid
+	})
+}
+
+// copyUID is the UID that Calico gives the copy of an object: the bits of each
+// byte in reverse order, except in the two bytes that hold the version and the
+// variant of the UUID.
+func copyUID(uid string) (string, bool) {
+	b, err := hex.DecodeString(strings.ReplaceAll(uid, "-", ""))
+	if err != nil || len(b) != 16 {
+		return "", false
 	}
-	return names
+	for i := range b {
+		if i != 6 && i != 8 {
+			b[i] = bits.Reverse8(b[i])
+		}
+	}
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:]), true
 }
 
 // Widening names the other policies that select the Pod of r, or may, and
@@ -346,7 +368,7 @@ func (n *Network) Widening(ctx context.Context, r kubernetes.Rules) ([]string, e
 	if err != nil {
 		return nil, err
 	}
-	global, namespaced, err := n.calicoPolicies(ctx, r.Namespace, policyNames(list))
+	global, namespaced, err := n.calicoPolicies(ctx, r.Namespace, list)
 	if err != nil {
 		return nil, err
 	}
@@ -496,7 +518,7 @@ func (n *Network) exposed(ctx context.Context, r kubernetes.Rules, to kubernetes
 	if err != nil {
 		return nil, fmt.Errorf("calico: list policies: %w", err)
 	}
-	global, namespaced, err := n.calicoPolicies(ctx, to.Namespace, policyNames(list))
+	global, namespaced, err := n.calicoPolicies(ctx, to.Namespace, list)
 	if err != nil {
 		return nil, err
 	}
@@ -695,7 +717,7 @@ func (n *Network) Capabilities(ctx context.Context) (isolation.Capabilities, err
 	}
 	// Without these the platform could not see what widens access, and would
 	// refuse later.
-	for _, path := range []string{tiersPath, globalSetsPath, setsPath} {
+	for _, path := range []string{tiersPath, globalSetsPath, setsPath, endpointsPath} {
 		_, err := calicoList[networkSet](ctx, n, path)
 		switch {
 		case err == nil:

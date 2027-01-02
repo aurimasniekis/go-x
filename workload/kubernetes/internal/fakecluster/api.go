@@ -652,7 +652,12 @@ func (c *Cluster) object(w http.ResponseWriter, r *http.Request, body []byte) {
 			return
 		}
 		grace, _ := in["gracePeriodSeconds"].(float64)
+		ended := Text(o, "status", "phase") == "Failed" || Text(o, "status", "phase") == "Succeeded"
 		switch {
+		case strings.Contains(path, "/pods/") && ended:
+			// As the API server does: a Pod that has ended goes at once,
+			// without a kubelet.
+			c.remove(path)
 		case strings.Contains(path, "/pods/") && c.KeepPods:
 			Map(o, "metadata")["deletionTimestamp"] = "2000-01-01T00:00:00Z"
 			c.touch(path, o)

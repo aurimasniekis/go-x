@@ -136,7 +136,9 @@ func (in *instance) hasAsked() bool {
 // stoppedBy reports whether the Pod as read shows that the workload does not
 // run, with its exit code, and remembers it. The phase of the Pod alone shows
 // that only before the gate was let go: Kubernetes writes "Failed" also for a
-// Pod of a node that is gone, without a kubelet that stopped anything.
+// Pod of a node that is gone, without a kubelet that stopped anything. With the
+// condition "TerminationByKubelet" it is the kubelet's own statement, which it
+// sends only once no container of the Pod can still run.
 func (in *instance) stoppedBy(got *pod) (int, bool) {
 	s := statusOf(got.Status.ContainerStatuses, containerWorkload).State
 	in.mu.Lock()
@@ -145,6 +147,9 @@ func (in *instance) stoppedBy(got *pod) (int, bool) {
 	case s.Terminated != nil:
 		in.sawEnd = true
 		return s.Terminated.ExitCode, true
+	case s.Running == nil && got.Status.Phase == "Failed" && got.Status.evictedByKubelet():
+		in.sawEnd = true
+		return killedCode, true
 	case !in.released && s.Running == nil && (got.Status.Phase == "Failed" || got.Status.Phase == "Succeeded"):
 		return killedCode, true
 	}
@@ -159,13 +164,22 @@ func (in *instance) readPod(ctx context.Context) (pod, error) {
 	return got, err
 }
 
+// live reports the phases of a Pod that the API server does not remove without
+// its kubelet.
+func live(phase string) bool { return phase == "Pending" || phase == "Running" }
+
 // deletePod deletes the workload's Pod, which before and unread are the last
 // read of, and reports whether it was there. The request counts as the
-// platform's own only if the read showed that nobody had asked before: a
-// deletion of someone else may be one that no kubelet answers.
+// platform's own only if the read showed that nobody had asked before, since a
+// deletion of someone else may be one that no kubelet answers, and if the Pod
+// had not ended: the API server removes a Pod in phase "Failed" or
+// "Succeeded" at once, without asking a kubelet. The phase is taken from the
+// read and from the answer to the deletion, as it may change in between.
 func (in *instance) deletePod(ctx context.Context, grace int, before *pod, unread error) (bool, error) {
-	found, err := in.p.api.DeleteFound(ctx, in.p.path(in.p.namespaces.Workload, "pods/"+in.gen.name), in.podUID, grace)
-	if found && err == nil && unread == nil && before.Metadata.DeletionTimestamp == "" {
+	var deleted pod
+	found, err := in.p.api.DeleteFound(ctx, in.p.path(in.p.namespaces.Workload, "pods/"+in.gen.name), in.podUID, grace, &deleted)
+	if found && err == nil && unread == nil && before.Metadata.DeletionTimestamp == "" &&
+		live(before.Status.Phase) && live(deleted.Status.Phase) {
 		in.asked()
 	}
 	return found, err

@@ -62,6 +62,12 @@ func TestTiersAndNetworkSets(t *testing.T) {
 		"a set elsewhere": {
 			calicoCRD + "/namespaces/other/networksets/all", object("all", "other", gateway, nets), false,
 		},
+		"a host endpoint that claims the namespace": {
+			calicoCRD + "/hostendpoints/all", object("all", "", byLabel, fakecluster.Object{"node": "n9", "expectedIPs": []any{"192.0.2.10"}}), true,
+		},
+		"a host endpoint without a namespace": {
+			calicoCRD + "/hostendpoints/all", object("all", "", gateway, fakecluster.Object{"node": "n9", "expectedIPs": []any{"192.0.2.10"}}), false,
+		},
 		"a set with other labels": {
 			calicoCRD + "/namespaces/gw/networksets/all", object("all", "gw", fakecluster.Object{"app": "web"}, nets), false,
 		},
@@ -105,7 +111,7 @@ func TestNetworkSetAsTheWorkload(t *testing.T) {
 // Without the right to list what widens, the preflight refuses.
 func TestPreflightNeedsTiersAndSets(t *testing.T) {
 	t.Parallel()
-	for _, resource := range []string{"/tiers", "/networksets", "/globalnetworksets"} {
+	for _, resource := range []string{"/tiers", "/networksets", "/globalnetworksets", "/hostendpoints"} {
 		t.Run(resource, func(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t)
@@ -164,6 +170,97 @@ func TestNativeCalicoResourcesHaveNoCopies(t *testing.T) {
 			}
 			calicoPolicy(e.c, "work", name, "all()")
 			broken(t, in)
+		})
+	}
+}
+
+// A migration can leave the group of the custom resources behind, served and
+// without the policies: a name like that of a copy still says nothing.
+type leftoverCRD struct{}
+
+func (leftoverCRD) RoundTrip(q *http.Request) (*http.Response, error) {
+	q = q.Clone(q.Context())
+	p := q.URL.Path
+	switch {
+	case strings.HasPrefix(p, calicoCRD) && strings.HasSuffix(p, "/work/networkpolicies"):
+		q.URL.Path = calicoCRD + "/namespaces/nowhere/networkpolicies"
+	case strings.HasPrefix(p, "/apis/projectcalico.org/v3"):
+		q.URL.Path = calicoCRD + strings.TrimPrefix(p, "/apis/projectcalico.org/v3")
+	}
+	return http.DefaultTransport.RoundTrip(q)
+}
+
+// apiServerCopies is a cluster with Calico's API server, which lists the
+// policies in the namespace "copies" for those of the namespace "work".
+type apiServerCopies struct{}
+
+func (apiServerCopies) RoundTrip(q *http.Request) (*http.Response, error) {
+	q = q.Clone(q.Context())
+	switch p := q.URL.Path; {
+	case p == "/apis/projectcalico.org/v3/namespaces/work/networkpolicies":
+		q.URL.Path = calicoCRD + "/namespaces/copies/networkpolicies"
+	case strings.HasPrefix(p, "/apis/projectcalico.org/v3"):
+		q.URL.Path = "/nowhere/x"
+	}
+	return http.DefaultTransport.RoundTrip(q)
+}
+
+// A copy of a policy of Kubernetes is known by the UID that Calico derives from
+// the original's, and only such a one is left out.
+func TestCopiesOfPolicies(t *testing.T) {
+	t.Parallel()
+	// A UID and what Calico makes of it.
+	const original, derived = "01020304-0506-4708-890a-0b0c0d0e0f10", "8040c020-a060-4710-8950-d030b070f008"
+	for name, tt := range map[string]struct {
+		transport http.RoundTripper
+		namespace string
+		uid       string
+		refused   bool
+	}{
+		"a copy":                   {apiServerCopies{}, "copies", derived, false},
+		"with another UID":         {apiServerCopies{}, "copies", "8040c020-a060-4710-8950-d030b070f009", true},
+		"with the original's UID":  {apiServerCopies{}, "copies", original, true},
+		"a left over custom group": {leftoverCRD{}, "work", "8040c020-a060-4710-8950-d030b070f009", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.c.Do(func(c *fakecluster.Cluster) {
+				c.Mutate = func(path string, o fakecluster.Object) {
+					if strings.HasPrefix(path, "/apis/networking.k8s.io/") {
+						fakecluster.Map(o, "metadata")["uid"] = original
+					}
+				}
+			})
+			to := kubernetes.API{URL: e.c.URL(), Client: &http.Client{Transport: tt.transport}}
+			n, err := calico.New(to)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in, err := platformAt(t, to, e.gw, n).Prepare(t.Context(), launch("a"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = in.Close(context.Background()) })
+			if err := in.Start(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			pod := e.pod(t)
+			copied := "knp.default." + pod[strings.LastIndexByte(pod, '/')+1:]
+			e.c.Put(calicoCRD+"/namespaces/"+tt.namespace+"/networkpolicies/"+copied, fakecluster.Object{
+				"metadata": fakecluster.Object{"name": copied, "namespace": "work", "uid": tt.uid},
+				"spec":     fakecluster.Object{"selector": "all()", "egress": []any{fakecluster.Object{"action": "Allow"}}},
+			})
+			if tt.refused {
+				broken(t, in)
+				return
+			}
+			select {
+			case <-in.Broken():
+				_, err := in.Wait(t.Context())
+				t.Fatalf("broken: %v", err)
+			case <-time.After(2 * time.Second):
+			}
 		})
 	}
 }

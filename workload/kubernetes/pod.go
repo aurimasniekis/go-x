@@ -154,8 +154,10 @@ type podCondition struct {
 	Reason string `json:"reason"`
 }
 
-// evictedByKubelet reports the condition that the kubelet gives a Pod before it
-// ends it, which can show before the phase and reason of the eviction.
+// evictedByKubelet reports the condition of a Pod that its kubelet ended: for
+// an eviction, a preemption or the shutdown of its node. No other part of
+// Kubernetes uses this reason. The kubelet sends it together with the phase, once
+// no container of the Pod can still run.
 func (s *podStatus) evictedByKubelet() bool {
 	return slices.ContainsFunc(s.Conditions, func(c podCondition) bool {
 		return c.Type == "DisruptionTarget" && c.Status == "True" && c.Reason == "TerminationByKubelet"

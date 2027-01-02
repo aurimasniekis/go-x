@@ -53,10 +53,11 @@ Two things of Calico that are not policies widen access too, and are read with
 them. The tier `default` with the default action `Pass` no longer drops what no
 policy matched, so the default deny denies nothing. The definitions of Calico
 3.33.1 refuse such a tier; the check is for a cluster whose definitions are
-older. A NetworkSet or
-GlobalNetworkSet that carries the labels a peer asks for, in that peer's
+older. A NetworkSet,
+GlobalNetworkSet or HostEndpoint that carries the labels a peer asks for, in that peer's
 namespace or claiming it, adds its addresses to the peer. Which of Calico's own
-labels such a set has is not known, so they count as there.
+labels such a set has is not known, so they count as there. Of the three, a
+HostEndpoint adds the addresses it expects.
 
 | Guarantee | Evidence |
 | --------- | -------- |
@@ -100,10 +101,11 @@ After the break the workload still has the time it takes to stop: a second or
 two where the cluster answers, longer where it does not. A `Start` that fails
 after the gate was let go, and cannot remove the Pod, counts as broken too.
 
-An eviction can show before the workload's container is shown terminated.
-`Wait` then waits for that, and after half of `WithLostAfter` the platform
-deletes the Pod itself; it returns `ErrEvicted` either way. Without evidence by
-the end of `WithLostAfter` the workload counts as broken.
+An eviction can show before anything shows that the workload stopped. `Wait`
+then waits for that and returns `ErrEvicted`. Deleting the Pod would show
+nothing, as the API server removes an ended Pod at once. Without evidence
+within `WithLostAfter` of the first sight of the eviction the workload counts as
+broken, also when the checks fail meanwhile.
 
 ### When a workload counts as stopped
 
@@ -111,18 +113,25 @@ the end of `WithLostAfter` the workload counts as broken.
 stopped:
 
 - the kubelet showed the workload's container terminated;
+- the Pod is in phase `Failed` with the condition `DisruptionTarget` of the
+  reason `TerminationByKubelet`, and the container is not shown running. Only
+  the kubelet uses this reason, for an eviction, a preemption or the shutdown
+  of its node, and sends it once no container of the Pod can still run;
 - the gate was never let go, so that no container of the workload can exist;
 - the platform's own request deleted the Pod, and the Pod is gone. The request
-  counts only if the Pod was read just before it and nobody else was deleting
-  it.
+  counts only if the Pod was read just before it, nobody else was deleting it,
+  and it was `Pending` or `Running`, both then and in the server's answer to
+  the deletion. The API server removes a Pod in phase `Failed` or
+  `Succeeded` at once, without asking a kubelet.
 
-The phase of the Pod is no such evidence: Kubernetes writes `Failed` for a Pod
-of a node that is gone. Neither is a Pod that somebody else removed. This also
-makes `Wait` report a break after a `Close` that found such a Pod gone.
+The phase of the Pod alone is no such evidence: Kubernetes writes `Failed` for
+a Pod of a node that is gone. Neither is a Pod that somebody else removed. This
+also makes `Wait` report a break after a `Close` that found such a Pod gone.
 
-Somebody who force-deletes the Pod **after** the platform's own request looks
+A force-deletion **after** the platform's own request, by an administrator or
+by the Pod garbage collector for a node that is gone or out of service, looks
 the same as a normal end: `Wait` then says stopped although the node may never
-have answered. Rights on the cluster are what prevent it.
+have answered. Rights on the cluster prevent the first, not the second.
 
 `Close` and `Sweep` remove what they find also where the stop is not confirmed.
 The default deny stays in the namespace, so a container that still runs on a

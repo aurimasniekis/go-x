@@ -34,10 +34,11 @@ rules:
     resources: [globalnetworkpolicies, felixconfigurations]
     verbs: [get, list, watch]
   # Read only, and needed because each can widen what a policy allows: a tier
-  # "default" that passes, and network sets that the selectors of a policy
-  # match, in any namespace. Without them the preflight refuses.
+  # "default" that passes, and network sets (in any namespace) and host
+  # endpoints that the selectors of a policy match. Without them the preflight
+  # refuses.
   - apiGroups: [crd.projectcalico.org, projectcalico.org]
-    resources: [tiers, globalnetworksets, networksets]
+    resources: [tiers, globalnetworksets, networksets, hostendpoints]
     verbs: [get, list, watch]
   - apiGroups: [crd.projectcalico.org, projectcalico.org]
     resources: [clusterinformations]
@@ -245,9 +246,9 @@ change:
   start gate is released through an annotation;
 - ConfigMaps: they own the objects of a workload and hold its injected files.
 
-Calico's tiers, its NetworkSets in **every** namespace and its GlobalNetworkSets
-widen what a policy allows as well; leave writing them to cluster
-administrators.
+Calico's tiers, its NetworkSets in **every** namespace, its GlobalNetworkSets and
+its HostEndpoints widen what a policy allows as well; leave writing them to
+cluster administrators.
 
 The same holds for the platform's objects in the gateway and control
 namespaces. Cluster-wide policies (Calico `GlobalNetworkPolicy`,

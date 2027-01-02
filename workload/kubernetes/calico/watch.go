@@ -31,7 +31,7 @@ func (n *Network) watched(ctx context.Context, r kubernetes.Rules) []watch {
 		}
 	}
 	for _, group := range groups() {
-		for _, path := range []string{"/globalnetworkpolicies", "/felixconfigurations", tiersPath, globalSetsPath, setsPath} {
+		for _, path := range []string{"/globalnetworkpolicies", "/felixconfigurations", tiersPath, globalSetsPath, setsPath, endpointsPath} {
 			optional = append(optional, group+path)
 		}
 	}

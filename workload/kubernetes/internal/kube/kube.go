@@ -216,12 +216,13 @@ func (c *Client) Patch(ctx context.Context, path string, body any) error {
 // than zero leaves it to the server. An object that is gone is no error; one
 // with another UID gives an error that [IsConflict] matches.
 func (c *Client) Delete(ctx context.Context, path, uid string, grace int) error {
-	_, err := c.DeleteFound(ctx, path, uid, grace)
+	_, err := c.DeleteFound(ctx, path, uid, grace, nil)
 	return err
 }
 
-// DeleteFound is Delete, and reports whether the object was there.
-func (c *Client) DeleteFound(ctx context.Context, path, uid string, grace int) (bool, error) {
+// DeleteFound is Delete, and reports whether the object was there. out, which
+// may be nil, receives the object as the server answers with it.
+func (c *Client) DeleteFound(ctx context.Context, path, uid string, grace int, out any) (bool, error) {
 	opts := map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "propagationPolicy": "Background"}
 	if uid != "" {
 		opts["preconditions"] = map[string]any{"uid": uid}
@@ -229,7 +230,7 @@ func (c *Client) DeleteFound(ctx context.Context, path, uid string, grace int) (
 	if grace >= 0 {
 		opts["gracePeriodSeconds"] = grace
 	}
-	err := c.do(ctx, http.MethodDelete, path, nil, "application/json", opts, nil)
+	err := c.do(ctx, http.MethodDelete, path, nil, "application/json", opts, out)
 	if IsNotFound(err) {
 		return false, nil
 	}

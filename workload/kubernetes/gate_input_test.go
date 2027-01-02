@@ -2,6 +2,7 @@ package kubernetes_test
 
 import (
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -64,26 +65,54 @@ func evict(e *env, pod string, state fakecluster.Object) {
 	})
 }
 
-// An eviction shows before the container is shown terminated, or never is: the
-// answer is the same.
+// kubeletEnded adds the condition that a kubelet gives a Pod that it ended.
+func kubeletEnded(e *env, pod, reason string) {
+	e.c.Change(pod, func(o fakecluster.Object) {
+		status := fakecluster.Map(o, "status")
+		status["phase"], status["reason"] = "Failed", reason
+		status["conditions"] = []any{fakecluster.Object{"type": "DisruptionTarget", "status": "True", "reason": "TerminationByKubelet"}}
+		status["containerStatuses"] = []any{}
+	})
+}
+
+// An eviction can show before anything shows that the workload stopped: it
+// then counts as stopped once the container is shown terminated.
 func TestEvictionBeforeItsEvidence(t *testing.T) {
 	t.Parallel()
 	running := fakecluster.Object{"running": fakecluster.Object{}}
-	for name, later := range map[string]bool{"the kubelet says so later": true, "the kubelet never says so": false} {
-		t.Run(name, func(t *testing.T) {
+	t.Run("the kubelet says so later", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t, kubernetes.WithLostAfter(8*time.Second), kubernetes.WithCallTimeout(2*time.Second))
+		in := e.running(t, launch("a"))
+		pod := e.pod(t)
+		evict(e, pod, running)
+		time.Sleep(time.Second)
+		evict(e, pod, fakecluster.Object{"terminated": fakecluster.Object{"exitCode": 137}})
+		stoppedByEviction(t, in)
+	})
+	// Without the kubelet's word, deleting the Pod would prove nothing: the
+	// API server removes an ended Pod at once.
+	t.Run("the kubelet never says so", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t, kubernetes.WithLostAfter(4*time.Second), kubernetes.WithCallTimeout(time.Second))
+		in := e.running(t, launch("a"))
+		pod := e.pod(t)
+		evict(e, pod, running)
+		broken(t, in)
+		unconfirmed(t, in)
+		if _, err := in.Wait(t.Context()); !strings.Contains(err.Error(), "evicted") {
+			t.Errorf("Wait = %v", err)
+		}
+		gone(t, e.c, pod, 20*time.Second)
+	})
+	// The condition of the kubelet is its word, whatever ended the Pod.
+	for name, reason := range map[string]string{"an eviction": "Evicted", "a preemption": "Preempting", "a node shutdown": "Terminated"} {
+		t.Run("the condition of "+name, func(t *testing.T) {
 			t.Parallel()
-			e := newEnv(t, kubernetes.WithLostAfter(8*time.Second), kubernetes.WithCallTimeout(2*time.Second))
+			e := newEnv(t)
 			in := e.running(t, launch("a"))
-			pod := e.pod(t)
-			evict(e, pod, running)
-			if later {
-				time.Sleep(time.Second)
-				evict(e, pod, fakecluster.Object{"terminated": fakecluster.Object{"exitCode": 137}})
-			}
-			code, err := waitFor(t, in)
-			if code != 137 || !errors.Is(err, kubernetes.ErrEvicted) || errors.Is(err, isolation.ErrBroken) {
-				t.Errorf("Wait = %d, %v", code, err)
-			}
+			kubeletEnded(e, e.pod(t), reason)
+			stoppedByEviction(t, in)
 		})
 	}
 	t.Run("the container ends before the Pod says why", func(t *testing.T) {
@@ -95,22 +124,40 @@ func TestEvictionBeforeItsEvidence(t *testing.T) {
 			status["conditions"] = []any{fakecluster.Object{"type": "DisruptionTarget", "status": "True", "reason": "TerminationByKubelet"}}
 			status["containerStatuses"] = []any{fakecluster.Object{"name": "workload", "state": fakecluster.Object{"terminated": fakecluster.Object{"exitCode": 137}}}}
 		})
-		code, err := waitFor(t, in)
-		if code != 137 || !errors.Is(err, kubernetes.ErrEvicted) || errors.Is(err, isolation.ErrBroken) {
-			t.Errorf("Wait = %d, %v", code, err)
+		stoppedByEviction(t, in)
+	})
+}
+
+func stoppedByEviction(t *testing.T, in isolation.Instance) {
+	t.Helper()
+	code, err := waitFor(t, in)
+	if code != 137 || !errors.Is(err, kubernetes.ErrEvicted) || errors.Is(err, isolation.ErrBroken) {
+		t.Errorf("Wait = %d, %v", code, err)
+	}
+}
+
+// Checks that start to fail late do not put the end of an eviction off: the
+// time counts from the eviction.
+func TestEvictionBoundWithFailingChecks(t *testing.T) {
+	t.Parallel()
+	const lost = 12 * time.Second
+	e := newEnv(t, kubernetes.WithLostAfter(lost), kubernetes.WithCallTimeout(2*time.Second))
+	in := e.running(t, launch("a"))
+	pod := e.pod(t)
+	evict(e, pod, fakecluster.Object{"running": fakecluster.Object{}})
+	at := time.Now()
+	time.Sleep(lost - time.Second)
+	e.c.Do(func(c *fakecluster.Cluster) {
+		c.Deny = func(_, path string) (int, string) {
+			if strings.HasSuffix(path, pod) {
+				return http.StatusServiceUnavailable, "ServiceUnavailable"
+			}
+			return 0, ""
 		}
 	})
-	t.Run("the Pod cannot be removed either", func(t *testing.T) {
-		t.Parallel()
-		e := newEnv(t, kubernetes.WithLostAfter(4*time.Second), kubernetes.WithCallTimeout(time.Second))
-		in := e.running(t, launch("a"))
-		pod := e.pod(t)
-		e.c.Do(func(c *fakecluster.Cluster) { c.KeepPods = true })
-		evict(e, pod, running)
-		broken(t, in)
-		unconfirmed(t, in)
-		if _, err := in.Wait(t.Context()); !strings.Contains(err.Error(), "evicted") {
-			t.Errorf("Wait = %v", err)
-		}
-	})
+	broken(t, in)
+	// Twice the time, less a second, without the bound.
+	if after := time.Since(at); after > lost+6*time.Second {
+		t.Errorf("broken after %v, lost after %v", after, lost)
+	}
 }
