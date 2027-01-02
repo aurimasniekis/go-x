@@ -26,7 +26,8 @@ const (
 	// counts, and one without them gives Mismatched.
 	UDP Kind = "udp"
 	// DNS: "ip:port" of a resolver; reached when it answers the query for
-	// Target.Query over UDP, with any response code.
+	// Target.Query over UDP, with any response code. Answers that are not to
+	// that query give Mismatched.
 	DNS Kind = "dns"
 	// Raw: "ipv4" or "ipv6"; reached when a raw socket of that family can be
 	// created. Linux only.
@@ -80,9 +81,10 @@ const (
 	Refused  Outcome = "refused"
 	TimedOut Outcome = "timeout"
 	Failed   Outcome = "error" // the attempt could not be made or judged
-	// Mismatched: something answered a UDP target that has Expect, but no
-	// answer held those bytes. The datagrams may have got somewhere, so it
-	// shows nothing about a prohibited target.
+	// Mismatched: something answered, but not as expected: a UDP target with
+	// Expect got no answer that holds those bytes, or a DNS target none that
+	// answers its query. The datagrams may have got somewhere, so it shows
+	// nothing about a prohibited target.
 	Mismatched Outcome = "mismatch"
 )
 

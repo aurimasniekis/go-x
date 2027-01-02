@@ -14,7 +14,7 @@ capabilities and system call filter; anything else answers another question.
 | ---- | ------- | ------------ |
 | `tcp` | `ip:port` | the connection is established |
 | `udp` | `ip:port` | any datagram comes back, or with `expect` one that holds those bytes |
-| `dns` | `ip:port` of a resolver | it answers a query, with any response code |
+| `dns` | `ip:port` of a resolver | it answers the query, with any response code |
 | `raw` | `ipv4` or `ipv6` | a raw socket can be created |
 | `packet` | empty | a packet socket can be created |
 | `vsock` | empty | a vsock socket can be created |
@@ -68,7 +68,8 @@ answer.
 
 An answer without the expected bytes gives `mismatch`, after the probe has
 waited for a better one until the timeout. Something answered, so it is not
-evidence of isolation.
+evidence of isolation. A `dns` target does the same with answers that are not
+to its query: another ID, no response bit or too short a message.
 
 The control must have had the same `payload` and `expect`, or it does not count:
 a canary may answer one datagram and drop another, and silence would then show

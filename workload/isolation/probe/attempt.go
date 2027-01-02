@@ -195,7 +195,7 @@ func (p prober) connect(ctx context.Context, t Target, timeout time.Duration, o 
 	})
 }
 
-var errMismatch = errors.New("probe: an answer came back without the expected bytes")
+var errMismatch = errors.New("probe: an answer came back, but not the expected one")
 
 // udpExchange sends the datagram of a UDP target and waits for an answer that
 // holds what it expects.
@@ -207,18 +207,10 @@ func udpExchange(ctx context.Context, conn net.Conn, deadline time.Time, t Targe
 	if t.Expect != nil {
 		size = maxDatagram // the bytes may be anywhere in the answer
 	}
-	other := false
-	err := exchange(ctx, conn, deadline, send, size, func(answer []byte) bool {
-		// Every answer holds the nil Expect.
-		ok := bytes.Contains(answer, t.Expect)
-		other = other || !ok
-		return ok
+	// Every answer holds the nil Expect.
+	return exchange(ctx, conn, deadline, send, size, func(answer []byte) bool {
+		return bytes.Contains(answer, t.Expect)
 	})
-	// Someone answered, whatever ended the wait.
-	if err != nil && other {
-		return fmt.Errorf("%w: %w", errMismatch, err)
-	}
-	return err
 }
 
 const (
@@ -231,7 +223,9 @@ const (
 const sends = 3
 
 // exchange sends a datagram up to [sends] times until the deadline and reads
-// until an answer is accepted. The caller's end of ctx interrupts it.
+// until an answer is accepted. The caller's end of ctx interrupts it. When
+// something answered and no answer was accepted, the error matches
+// errMismatch.
 func exchange(
 	ctx context.Context, conn net.Conn, deadline time.Time, send []byte, size int, accept func([]byte) bool,
 ) error {
@@ -239,6 +233,7 @@ func exchange(
 	wait := deadline.Sub(start) / sends
 	buf := make([]byte, size)
 	var err error
+	other := false // something answered that was not accepted
 	for i := 1; i <= sends; i++ {
 		until := start.Add(time.Duration(i) * wait)
 		if i == sends {
@@ -264,10 +259,15 @@ func exchange(
 			if accept(buf[:n]) {
 				return nil
 			}
+			other = true
 		}
 		if !errors.Is(err, os.ErrDeadlineExceeded) {
 			break
 		}
+	}
+	// Someone answered, whatever ended the wait.
+	if other {
+		return fmt.Errorf("%w: %w", errMismatch, err)
 	}
 	return fmt.Errorf("receive: %w", err)
 }

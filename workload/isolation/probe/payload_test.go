@@ -110,6 +110,30 @@ func TestUDPPayloadJudged(t *testing.T) {
 	}
 }
 
+// An answer that is not to the query still came from something at the
+// resolver's address, so it never shows isolation.
+func TestDNSWrongAnswerProhibited(t *testing.T) {
+	t.Parallel()
+
+	target := probe.Target{
+		Name: "x", Kind: probe.DNS, Guarantee: isolation.NoHost,
+		Address: serve(t, "udp4", "127.0.0.1:0", func(q []byte) []byte {
+			a := answerDNS(q)
+			a[0] ^= 0xff
+			return a
+		}),
+	}
+	millis := probe.MinProofTimeoutMillis
+	got := run(t, probe.Input{
+		Prohibited:    []probe.Target{target},
+		Control:       []probe.Observation{{Target: target, Outcome: probe.Reached, TimeoutMillis: millis}},
+		TimeoutMillis: millis,
+	}).Results[0]
+	if got.Outcome != probe.Mismatched || got.Level != isolation.Unknown {
+		t.Errorf("%s %s (%s), want mismatch and unknown", got.Outcome, got.Level, got.Reason)
+	}
+}
+
 func TestUDPPayloadInvalid(t *testing.T) {
 	t.Parallel()
 

@@ -42,9 +42,9 @@ func judge(o *Observation, required bool, control []Observation) (isolation.Leve
 		return isolation.Unknown, "refused: something answered, which shows neither way"
 	case Mismatched:
 		if required {
-			return isolation.Missing, "a required target answered without the expected bytes"
+			return isolation.Missing, "a required target did not give the expected answer"
 		}
-		return isolation.Unknown, "answered without the expected bytes, which shows neither way"
+		return isolation.Unknown, "something answered, but not as expected, which shows neither way"
 	case Blocked, TimedOut:
 		if required {
 			return isolation.Missing, "did not reach a required target: " + string(o.Outcome)
